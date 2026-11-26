@@ -17,12 +17,8 @@ import { PrintableResultWithLogo } from '../common/PrintableResultWithLogo';
 import { CollegeLogo } from '../common/CollegeLogo';
 
 const STRONG_PASSWORD = 'Lcns@33';
-const ALL_STATES = ["Abia","Adamawa","Akwa Ibom","Anambra","Bauchi","Bayelsa","Benue","Borno","Cross River","Delta","Ebonyi","Edo","Ekiti","Enugu","FCT","Gombe","Imo","Jigawa","Kaduna","Kano","Katsina","Kebbi","Kogi","Kwara","Lagos","Nasarawa","Niger","Ogun","Ondo","Osun","Oyo","Plateau","Rivers","Sokoto","Taraba","Yobe","Zamfara"];
-const STATE_LGAS: Record<string,string[]> = {
-  "Benue": ["Ado","Agatu","Apa","Buruku","Gboko","Guma","Gwer East","Gwer West","Katsina-Ala","Konshisha","Kwande","Logo","Makurdi","Obi","Ogbadibo","Ohimini","Oju","Okpokwu","Otukpo","Tarka","Ukum","Ushongo","Vandeikya"],
-  "Lagos": ["Agege","Alimosho","Ikeja","Badagry","Epe","Ikorodu","Mushin","Surulere","Ojo","Kosofe"],
-};
-const getLgas = (state:string)=> STATE_LGAS[state] || ["Gboko","Makurdi","Buruku","Katsina-Ala","Other"];
+// State / LGA are now MANUAL inputs - no list needed
+const getLgas = (state:string)=> ["Other"];
 
 const LeadershipManager = ({ showStatus }: any) => {
   const [bishop, setBishop] = useState<any>(()=>{ try { const v = localStorage.getItem('lcns_bishop'); if(v) return JSON.parse(v); } catch {} return {name:'Most Rev. Isaac B. Dugu',title:'Bishop, Catholic Diocese of Gboko - Proprietor',image:'',description:'Proprietor'}; });
@@ -44,33 +40,26 @@ const GalleryManager = ({ showStatus }: any) => {
   return (<div className="space-y-6"><div className="bg-white border-2 rounded-3xl p-6"><h3 className="font-black flex gap-2"><Camera className="w-5 h-5"/> Gallery - Upload Pictures with Description - Save on Website - Supabase Connected</h3><div className="grid md:grid-cols-2 gap-4 mt-4"><div className="space-y-3"><input value={title} onChange={e=>setTitle(e.target.value)} placeholder="Picture Title e.g. Matriculation 2026" className="w-full p-3 border-2 rounded-xl text-xs font-bold"/><textarea value={desc} onChange={e=>setDesc(e.target.value)} placeholder="Description e.g. 2026/2027 Matriculation ceremony at Labe College, Gboko" className="w-full p-3 border-2 rounded-xl text-xs h-24"/><input type="file" accept="image/*" onChange={handleImg} className="w-full text-[11px] file:bg-slate-900 file:text-white file:rounded-xl file:border-0 file:px-4 file:py-2"/><button onClick={save} className="w-full bg-slate-900 text-white py-3 rounded-xl font-black text-xs flex justify-center gap-2"><Upload className="w-4 h-4"/> PUBLISH PICTURE TO WEBSITE + SUPABASE</button></div><div className="h-64 bg-slate-100 border-2 border-dashed rounded-2xl overflow-hidden flex items-center justify-center">{img?<img src={img} className="w-full h-full object-cover"/>:<span className="text-[11px]">Preview</span>}</div></div></div><div className="grid md:grid-cols-3 gap-4">{gallery.map((g:any)=><div key={g.id} className="bg-white border-2 rounded-2xl overflow-hidden"><div className="h-48 overflow-hidden"><img src={g.image} className="w-full h-full object-cover"/></div><div className="p-3"><p className="font-black text-xs">{g.title}</p><p className="text-[11px]">{g.description}</p><button onClick={()=>del(g.id)} className="mt-2 px-3 py-1 bg-red-600 text-white rounded text-[10px]">DELETE</button></div></div>)}</div></div>);
 };
 
-// ===== FIXED CourseManager - SAVES TO courses TABLE + course_assignments + school_settings =====
 const CourseManager = ({ showStatus, users }: any) => {
   const [courses, setCourses] = useState<any[]>(()=>{ try{return JSON.parse(localStorage.getItem('lcns_courses')||'[]');}catch{return[];} });
   const [code, setCode] = useState(''); const [cTitle, setCTitle] = useState(''); const [unit, setUnit] = useState('3'); const [level, setLevel] = useState('ND1'); const [semester, setSemester] = useState('First'); const [session, setSession] = useState('2026/2027'); const [lecturer, setLecturer] = useState('');
   const [syncing, setSyncing] = useState(false);
-
   useEffect(()=>{ const load=async()=>{ const sb=getSupabase(); if(!sb) return; try{
-    // 1. Try courses TABLE first - this is what Registrar / Student / Lecturer read
     const { data: tableCourses, error } = await sb.from('courses').select('*').order('course_code');
     if(!error && tableCourses && tableCourses.length>0){
       const formatted = tableCourses.map((c:any)=>({ id: c.id, code: c.course_code, title: c.course_title, creditUnit: c.credit_unit, level: c.level, semester: c.semester, session: c.session, lecturerEmail: c.lecturer_email||'', lecturerName: c.lecturer_name||'', created_at: c.created_at }));
       setCourses(formatted); localStorage.setItem('lcns_courses',JSON.stringify(formatted)); return;
     }
-    // 2. Fallback: old blob in school_settings - MIGRATE IT to courses table
     const {data}=await sb.from('school_settings').select('*').eq('key','courses');
     if(data&&data[0]){ const p=JSON.parse(data[0].value||'[]'); setCourses(p); localStorage.setItem('lcns_courses',JSON.stringify(p)); if(p.length>0){ await syncOldCoursesToTable(p); } }
   }catch{} }; load(); },[]);
-
   const syncOldCoursesToTable = async (oldCourses:any[]) => {
     const sb=getSupabase(); if(!sb) return;
     for(const c of oldCourses){
       try{ await sb.from('courses').upsert({ course_code: c.code, course_title: c.title, credit_unit: c.creditUnit||3, level: c.level||'ND1', semester: c.semester||'First', session: c.session||'2026/2027', lecturer_name: c.lecturerName||'', lecturer_email: c.lecturerEmail||'' }, {onConflict:'course_code'}); }catch{}
     }
   };
-
   const lecturers = users.filter((u:any)=>['LECTURER','HOD','EXAM_OFFICER'].includes(u.role));
-
   const save = async()=>{
     if(!code||!cTitle){showStatus('Course code + Title required','error');return;}
     const lecturerObj = lecturers.find((l:any)=>l.email===lecturer);
@@ -80,35 +69,21 @@ const CourseManager = ({ showStatus, users }: any) => {
     const sb=getSupabase();
     if(sb){
       try{
-        // ===== SAVE TO courses TABLE - THIS IS WHAT REGISTRAR READS =====
         const { data: inserted, error } = await sb.from('courses').upsert({
-          course_code: newCourse.code,
-          course_title: newCourse.title,
-          credit_unit: newCourse.creditUnit,
-          level: newCourse.level,
-          semester: newCourse.semester,
-          session: newCourse.session,
-          lecturer_name: newCourse.lecturerName,
-          lecturer_email: newCourse.lecturerEmail,
+          course_code: newCourse.code, course_title: newCourse.title, credit_unit: newCourse.creditUnit,
+          level: newCourse.level, semester: newCourse.semester, session: newCourse.session,
+          lecturer_name: newCourse.lecturerName, lecturer_email: newCourse.lecturerEmail,
         }, {onConflict:'course_code'}).select().single();
         if(error) throw error;
-        // ===== SAVE ASSIGNMENT - THIS IS WHAT STUDENT SEES AS LECTURER =====
         if(lecturer && inserted?.id){
           await sb.from('course_assignments').upsert({
-            course_id: inserted.id,
-            course_code: newCourse.code,
-            lecturer_name: newCourse.lecturerName,
-            lecturer_email: newCourse.lecturerEmail,
-            level: newCourse.level,
-            semester: newCourse.semester,
-            session: newCourse.session,
+            course_id: inserted.id, course_code: newCourse.code, lecturer_name: newCourse.lecturerName,
+            lecturer_email: newCourse.lecturerEmail, level: newCourse.level, semester: newCourse.semester, session: newCourse.session,
           }, {onConflict:'course_id'});
         }
-        // ===== KEEP OLD BLOB TOO - FOR BACKWARD COMPAT =====
         await sb.from('school_settings').upsert({key:'courses', value:JSON.stringify(updated), updated_at:new Date().toISOString()},{onConflict:'key'});
         showStatus(`✅ Course ${newCourse.code} saved to courses TABLE + Assigned to ${newCourse.lecturerName||'No lecturer'} - Registrar / Student / Lecturer will see it!`);
       }catch(e:any){
-        // Fallback to blob only if table fails - show real error
         try{ await sb.from('school_settings').upsert({key:'courses', value:JSON.stringify(updated), updated_at:new Date().toISOString()},{onConflict:'key'}); }catch{}
         showStatus(`⚠️ Saved locally + blob, but courses TABLE failed: ${e.message} - Run SQL: create courses table`, 'error');
       }
@@ -117,14 +92,12 @@ const CourseManager = ({ showStatus, users }: any) => {
     }
     setCode(''); setCTitle(''); setLecturer('');
   };
-
   const syncAllToTable = async()=>{
     if(courses.length===0){ showStatus('No courses to sync','error'); return; }
     setSyncing(true);
     const sb=getSupabase(); if(sb){ await syncOldCoursesToTable(courses); showStatus(`✅ Synced ${courses.length} courses to courses TABLE - Registrar will now see all ${courses.length}!`); }
     setSyncing(false);
   };
-
   const del = async(id:string)=>{
     const toDel = courses.find((c:any)=>c.id===id);
     const updated=courses.filter((c:any)=>c.id!==id); setCourses(updated); localStorage.setItem('lcns_courses',JSON.stringify(updated));
@@ -143,7 +116,7 @@ const PromotionManager = ({ showStatus, users, setUsers }: any) => {
   const toggle = (email:string)=>{ setSelected(s=>s.includes(email)?s.filter(x=>x!==email):[...s,email]); };
   const promote = async()=>{ if(selected.length===0){showStatus('Select students to promote','error');return;} const updated = users.map((u:any)=>selected.includes(u.email)?{...u, level:toLevel, previousLevel:u.level, promotedAt:new Date().toISOString(), academicYear:session, semester}:u); setUsers(updated); localStorage.setItem('lcns_users',JSON.stringify(updated)); localStorage.setItem('users',JSON.stringify(updated)); const sb=getSupabase(); if(sb){ try{ for(const email of selected){ await sb.from('users').update({level:toLevel, academic_year:session}).eq('email',email); } }catch{} } showStatus(`✅ ${selected.length} students promoted from ${fromLevel} to ${toLevel} for ${session} - ${semester}`); setSelected([]); };
   const setAcademicYear = async()=>{ localStorage.setItem('lcns_current_session', session); localStorage.setItem('lcns_current_semester', semester); const sb=getSupabase(); if(sb){ try{ await sb.from('school_settings').upsert({key:'academic_year', value:JSON.stringify({session, semester, updated_at:new Date().toISOString()}), updated_at:new Date().toISOString()},{onConflict:'key'}); }catch{} } window.dispatchEvent(new Event('storage')); showStatus(`✅ Academic Year set to ${session} - ${semester}`); };
-  return (<div className="space-y-6"><div className="bg-white border-2 rounded-3xl p-6"><h3 className="font-black flex gap-2"><ArrowUpCircle className="w-5 h-5"/> Promote Student by Session and Semester</h3><div className="grid md:grid-cols-3 gap-3 mt-4"><div><label className="text-[11px] font-bold">Academic Year</label><input value={session} onChange={e=>setSession(e.target.value)} className="w-full mt-1 p-3 border-2 border-amber-500 rounded-xl text-xs font-black"/></div><div><label className="text-[11px] font-bold">Semester</label><select value={semester} onChange={e=>setSemester(e.target.value)} className="w-full mt-1 p-3 border-2 rounded-xl text-xs"><option>First Semester</option><option>Second Semester</option></select></div><div className="flex items-end"><button onClick={setAcademicYear} className="w-full bg-amber-700 text-white py-3 rounded-xl font-black text-xs">SET ACADEMIC YEAR {session} - {semester}</button></div></div><div className="grid md:grid-cols-3 gap-3 mt-4"><div><label className="text-[11px] font-bold">From Level</label><select value={fromLevel} onChange={e=>setFromLevel(e.target.value)} className="w-full mt-1 p-3 border-2 rounded-xl text-xs"><option>ND1</option><option>ND2</option><option>HND1</option><option>HND2</option></select></div><div><label className="text-[11px] font-bold">To Level</label><select value={toLevel} onChange={e=>setToLevel(e.target.value)} className="w-full mt-1 p-3 border-2 rounded-xl text-xs"><option>ND1</option><option>ND2</option><option>HND1</option><option>HND2</option></select></div><div className="flex items-end"><button onClick={promote} className="w-full bg-[#0a4d2e] text-white py-3 rounded-xl font-black text-xs">PROMOTE {selected.length} STUDENTS</button></div></div><div className="mt-4 border-2 rounded-xl overflow-hidden"><table className="w-full text-xs"><thead className="bg-slate-900 text-white"><tr><th className="p-2"><input type="checkbox" onChange={e=>{ if(e.target.checked) setSelected(students.map((s:any)=>s.email)); else setSelected([]); }}/></th><th className="p-2 text-left">Full Name + Matric + Sex + State/LGA + Level Current</th><th className="p-2">Level</th></tr></thead><tbody>{students.map((s:any)=><tr key={s.email} className="border-b"><td className="p-2"><input type="checkbox" checked={selected.includes(s.email)} onChange={()=>toggle(s.email)}/>{s.fullName} - {s.matricNumber||s.email} - {s.sex} - {s.stateOfOrigin}/{s.lga} - Level:{s.level}</td><td className="p-2">{s.level}</td></tr>)}</tbody></table></div></div></div>);
+  return (<div className="space-y-6"><div className="bg-white border-2 rounded-3xl p-6"><h3 className="font-black flex gap-2"><ArrowUpCircle className="w-5 h-5"/> Promote Student by Session and Semester</h3><div className="grid md:grid-cols-3 gap-3 mt-4"><div><label className="text-[11px] font-bold">Academic Year</label><input value={session} onChange={e=>setSession(e.target.value)} className="w-full mt-1 p-3 border-2 border-amber-500 rounded-xl text-xs font-black"/></div><div><label className="text-[11px] font-bold">Semester</label><select value={semester} onChange={e=>setSemester(e.target.value)} className="w-full mt-1 p-3 border-2 rounded-xl text-xs"><option>First Semester</option><option>Second Semester</option></select></div><div className="flex items-end"><button onClick={setAcademicYear} className="w-full bg-amber-700 text-white py-3 rounded-xl font-black text-xs">SET ACADEMIC YEAR {session} - {semester}</button></div></div><div className="grid md:grid-cols-3 gap-3 mt-4"><div><label className="text-[11px] font-bold">From Level</label><select value={fromLevel} onChange={e=>setFromLevel(e.target.value)} className="w-full mt-1 p-3 border-2 rounded-xl text-xs"><option>ND1</option><option>ND2</option><option>HND1</option><option>HND2</option></select></div><div><label className="text-[11px] font-bold">To Level</label><select value={toLevel} onChange={e=>setToLevel(e.target.value)} className="w-full mt-1 p-3 border-2 rounded-xl text-xs"><option>ND1</option><option>ND2</option><option>HND1</option><option>HND2</option></select></div><div className="flex items-end"><button onClick={promote} className="w-full bg-[#0a4d2e] text-white py-3 rounded-xl font-black text-xs">PROMOTE {selected.length} STUDENTS</button></div></div><div className="mt-4 border-2 rounded-xl overflow-hidden"><table className="w-full text-xs"><thead className="bg-slate-900 text-white"><tr><th className="p-2"><input type="checkbox" onChange={e=>{ if(e.target.checked) setSelected(students.map((s:any)=>s.email)); else setSelected([]); }}/></th><th className="p-2 text-left">Full Name + Matric + Sex + State/LGA + Level Current</th><th className="p-2">Level</th></tr></thead><tbody>{students.map((s:any)=><tr key={s.email} className="border-b"><td className="p-2"><input type="checkbox" checked={selected.includes(s.email)} onChange={()=>toggle(s.email)}/>{s.fullName} - {s.matricNumber||s.email} - {s.sex} - {s.stateOfOrigin}/{s.lga} - Level:{s.level}</td><td className="p-2">{s.level}</td></tr></tbody></table></div></div></div>);
 };
 
 const AdminSettingsManager = ({ showStatus, users, setUsers }: any) => {
@@ -202,28 +175,58 @@ export const AdminDashboard: React.FC = () => {
   const [newUser, setNewUser] = useState({ 
     fullName:'', email:'', phone:'', sex:'MALE', level:'ND1', department:'Nursing', role:'STUDENT', 
     qualification:'', staffDepartment:'Nursing', courseOfStudy:'Nursing Science', 
-    staffImage:'', address:'', bloodGroup:'A+', parentName:'', parentPhone:'', staying:'hostel',
-    stateOfOrigin:'Benue', lga:'Gboko', dateOfBirth:''
+    staffImage:'', address:'', bloodGroup:'A+', parentName:'', parentPhone:'', 
+    staying:'HOSTEL', hostelNumber:'', hostel:'', 
+    stateOfOrigin:'', lga:'', dateOfBirth:''
   });
   const showStatus = (text:string, type:'success'|'error'='success')=>{ setStatus({text,type}); setTimeout(()=>setStatus(null),4000); };
   const getRoleColor = (r:string)=>{ const ALL_ROLES = [{value:'STUDENT',color:'bg-blue-100 text-blue-800'},{value:'LECTURER',color:'bg-emerald-100 text-emerald-800'},{value:'HOD',color:'bg-purple-100 text-purple-800'},{value:'EXAM_OFFICER',color:'bg-orange-100 text-orange-800'},{value:'REGISTRAR',color:'bg-amber-100 text-amber-800'},{value:'PROVOST',color:'bg-emerald-100 text-emerald-800'},{value:'BURSAR',color:'bg-yellow-100 text-yellow-800'},{value:'ADMIN',color:'bg-slate-900 text-white'}]; return ALL_ROLES.find(x=>x.value===r)?.color||'bg-slate-100'; };
-  const generateStudentMatric = () => {
-    const counterKey = 'lcns_student_counter';
-    let counter = parseInt(localStorage.getItem(counterKey) || '0', 10) + 1;
-    const padded = String(counter).padStart(3, '0');
+
+  // ===== NEW MATRIC LOGIC: LCNS/ND/2026/01, LCNS/HND/2026/01, 2 digits, from Supabase =====
+  const generateStudentMatric = async (level:string = 'ND1') => {
+    const programme = level.toUpperCase().startsWith('HND') ? 'HND' : 'ND';
     const year = new Date().getFullYear();
-    return `LCNS/ND/${year}/${padded}`;
+    const prefix = `LCNS/${programme}/${year}/`;
+    const sb = getSupabase();
+    let nextNum = 1;
+    if (sb) {
+      try {
+        const { data } = await sb.from('users').select('matricnumber').like('matricnumber', `${prefix}%`).order('matricnumber', { ascending: false }).limit(20);
+        if (data && data.length > 0) {
+          const nums = data.map((d:any)=> parseInt(String(d.matricnumber||'').split('/').pop() || '0')).filter((n:number)=>!isNaN(n));
+          if (nums.length > 0) nextNum = Math.max(...nums) + 1;
+        } else {
+          const nums = users.map((u:any)=> u.matricNumber || u.loginId || '').filter((m:string)=> m.startsWith(prefix)).map((m:string)=> parseInt(m.split('/').pop() || '0')).filter((n:number)=>!isNaN(n));
+          if (nums.length > 0) nextNum = Math.max(...nums) + 1;
+        }
+      } catch {}
+    } else {
+      const nums = users.map((u:any)=> u.matricNumber || u.loginId || '').filter((m:string)=> m.startsWith(prefix)).map((m:string)=> parseInt(m.split('/').pop() || '0')).filter((n:number)=>!isNaN(n));
+      if (nums.length > 0) nextNum = Math.max(...nums) + 1;
+    }
+    return `${prefix}${String(nextNum).padStart(2, '0')}`;
   };
-  const generateStaffId = () => {
-    const counterKey = 'lcns_staff_counter';
-    let counter = parseInt(localStorage.getItem(counterKey) || '0', 10) + 1;
-    const padded = String(counter).padStart(3, '0');
+  const generateStaffId = async () => {
     const year = new Date().getFullYear();
-    return `LCNS/ST/${year}/${padded}`;
+    const prefix = `LCNS/ST/${year}/`;
+    const sb = getSupabase();
+    let nextNum = 1;
+    if (sb) {
+      try {
+        const { data } = await sb.from('users').select('matricnumber').like('matricnumber', `${prefix}%`).order('matricnumber', { ascending: false }).limit(20);
+        if (data && data.length > 0) {
+          const nums = data.map((d:any)=> parseInt(String(d.matricnumber||'').split('/').pop() || '0')).filter((n:number)=>!isNaN(n));
+          if (nums.length > 0) nextNum = Math.max(...nums) + 1;
+        }
+      } catch {}
+    }
+    return `${prefix}${String(nextNum).padStart(2, '0')}`;
   };
-  const refreshAutoIds = () => {
-    setAutoMatric(generateStudentMatric());
-    setAutoStaffId(generateStaffId());
+  const refreshAutoIds = async () => {
+    const matric = await generateStudentMatric(newUser.level);
+    const staffId = await generateStaffId();
+    setAutoMatric(matric);
+    setAutoStaffId(staffId);
     setAutoPassword(STRONG_PASSWORD);
   };
   useEffect(()=>{
@@ -240,7 +243,9 @@ export const AdminDashboard: React.FC = () => {
               id: u.id, email: u.email, fullName: u.full_name||u.fullName||u.email, role: u.role, department: u.department,
               status: u.status||'ACTIVE', phone: u.phone, matricNumber: u.matricnumber||u.matric_no||'', staffId: u.staff_id||u.matricnumber||'',
               level: u.level||'', createdAt: u.created_at, password: u.password||STRONG_PASSWORD, loginId: u.matricnumber||u.matric_no||u.staff_id||u.email,
-              sex: u.sex||'', stateOfOrigin: u.state_of_origin||'', lga: u.lga||'', staffImage: u.staff_image||'',
+              sex: u.sex||'', stateOfOrigin: u.state_of_origin||u.state||'', lga: u.lga||'', staffImage: u.staff_image||'',
+              staying: u.staying||'', hostelNumber: u.hostel_number||u.hostel||'', hostel: u.hostel||u.hostel_number||'',
+              address: u.address||'', parentName: u.parent_name||'', parentPhone: u.parent_phone||'',
             }));
             setUsers(formatted);
             localStorage.setItem('lcns_users', JSON.stringify(formatted));
@@ -273,12 +278,14 @@ export const AdminDashboard: React.FC = () => {
     if(userType==='STUDENT' && !finalMatric){ showStatus('Matric Number required','error'); return; }
     if(userType==='STAFF' && !finalStaffId){ showStatus('Staff ID required','error'); return; }
     if(!finalPassword){ showStatus('Password required','error'); return; }
-    if(userType==='STUDENT'){
-      let c = parseInt(localStorage.getItem('lcns_student_counter')||'0',10)+1;
-      localStorage.setItem('lcns_student_counter', c.toString());
-    } else {
-      let c = parseInt(localStorage.getItem('lcns_staff_counter')||'0',10)+1;
-      localStorage.setItem('lcns_staff_counter', c.toString());
+    if(userType==='STUDENT' && newUser.staying==='HOSTEL' && !newUser.hostelNumber.trim()){ showStatus('Enter Hostel Number for hostel student','error'); return; }
+    // Duplicate check in Supabase
+    const sbCheck = getSupabase();
+    if (sbCheck) {
+      try {
+        const { data: dup } = await sbCheck.from('users').select('email').eq('matricnumber', finalLoginId).limit(1);
+        if (dup && dup.length > 0) { showStatus(`Matric/Staff ID ${finalLoginId} already exists! Click Regenerate.`, 'error'); return; }
+      } catch {}
     }
     const userData:any = { 
       id: Date.now().toString(), fullName: newUser.fullName, email: newUser.email.toLowerCase(), phone: newUser.phone, 
@@ -287,6 +294,8 @@ export const AdminDashboard: React.FC = () => {
       matricNumber: finalMatric, staffId: finalStaffId, 
       status:'ACTIVE', createdAt:new Date().toISOString(), password: finalPassword,
       stateOfOrigin: newUser.stateOfOrigin, lga: newUser.lga, staffImage: newUser.staffImage,
+      staying: userType==='STUDENT' ? newUser.staying : '', hostelNumber: userType==='STUDENT' ? newUser.hostelNumber : '', hostel: userType==='STUDENT' ? newUser.hostelNumber : '',
+      address: newUser.address, parentName: newUser.parentName, parentPhone: newUser.parentPhone,
     };
     const sb=getSupabase();
     if(sb){
@@ -300,14 +309,17 @@ export const AdminDashboard: React.FC = () => {
           level: userData.level || null,
           department: userData.department,
           phone: userData.phone,
+          sex: userData.sex,
+          state_of_origin: userData.stateOfOrigin,
+          lga: userData.lga,
+          staying: userData.staying || null,
+          hostel_number: userData.hostelNumber || null,
+          hostel: userData.hostelNumber || null,
+          address: userData.address || null,
         }]);
         if(error){
           await sb.from('users').upsert({
-            email:userData.email,
-            matricnumber: finalLoginId,
-            password: finalPassword,
-            role: userData.role,
-            full_name: userData.fullName,
+            email:userData.email, matricnumber: finalLoginId, password: finalPassword, role: userData.role, full_name: userData.fullName,
           }, {onConflict:'email'});
         }
       }catch(err){ console.log('Supabase save',err); }
@@ -318,7 +330,7 @@ export const AdminDashboard: React.FC = () => {
     setUsers(updated);
     setLastCreatedUser(userData);
     refreshAutoIds();
-    setNewUser({ fullName:'', email:'', phone:'', sex:'MALE', level:'ND1', department:'Nursing', role:userType==='STAFF'?'LECTURER':'STUDENT', qualification:'', staffDepartment:'Nursing', courseOfStudy:'Nursing Science', staffImage:'', address:'', bloodGroup:'A+', parentName:'', parentPhone:'', staying:'hostel', stateOfOrigin:'Benue', lga:'Gboko', dateOfBirth:'' });
+    setNewUser({ fullName:'', email:'', phone:'', sex:'MALE', level:'ND1', department:'Nursing', role:userType==='STAFF'?'LECTURER':'STUDENT', qualification:'', staffDepartment:'Nursing', courseOfStudy:'Nursing Science', staffImage:'', address:'', bloodGroup:'A+', parentName:'', parentPhone:'', staying:'HOSTEL', hostelNumber:'', hostel:'', stateOfOrigin:'', lga:'', dateOfBirth:'' });
     showStatus(`✅ ${userType} Created - ${userData.fullName} - ID:${finalLoginId} Pass:${finalPassword} - PRINT SLIP READY`);
   };
   const toggleUserStatus = (email:string)=>{
@@ -335,7 +347,7 @@ export const AdminDashboard: React.FC = () => {
   const filteredUsers = users.filter((u:any)=>{
     if(userFilter==='ALL') return true; if(userFilter==='STUDENT') return u.role==='STUDENT'; if(userFilter==='STAFF') return u.role!=='STUDENT'; return true;
   }).filter((u:any)=>{
-    if(!searchResult) return true; const t=searchResult.toLowerCase(); return (u.fullName||'').toLowerCase().includes(t) || (u.email||'').toLowerCase().includes(t) || (u.matricNumber||'').toLowerCase().includes(t) || (u.staffId||'').toLowerCase().includes(t);
+    if(!searchResult) return true; const t=searchResult.toLowerCase(); return (u.fullName||'').toLowerCase().includes(t) || (u.email||'').toLowerCase().includes(t) || (u.matricNumber||'').toLowerCase().includes(t) || (u.staffId||'').toLowerCase().includes(t) || (u.hostelNumber||'').toLowerCase().includes(t);
   });
   return (
     <div className="space-y-6">
@@ -359,6 +371,7 @@ export const AdminDashboard: React.FC = () => {
                 <div className="row"><span className="label">Password:</span><span className="pass">{lastCreatedUser.password}</span></div>
                 <div className="row"><span className="label">Sex:</span><span>{lastCreatedUser.sex}</span></div>
                 <div className="row"><span className="label">State / LGA:</span><span>{lastCreatedUser.stateOfOrigin} / {lastCreatedUser.lga}</span></div>
+                {lastCreatedUser.userType==='STUDENT' && <div className="row"><span className="label">Staying:</span><span>{lastCreatedUser.staying}{lastCreatedUser.staying==='HOSTEL' ? ` - Hostel No: ${lastCreatedUser.hostelNumber}` : ' - Off Campus'}</span></div>}
               </div>
             </div>
             <div className="flex gap-2 mt-4">
@@ -402,10 +415,10 @@ export const AdminDashboard: React.FC = () => {
       {activeAdminTab==='users' && (
         <div className="bg-white rounded-3xl border-2 p-6 shadow-sm space-y-6">
           <div className="flex justify-between items-center"><div><h3 className="font-black text-lg flex gap-2"><UserCheck className="w-5 h-5"/> Users - {users.length} - Editable Matric/StaffID/Password</h3></div><div className="flex gap-2"><button onClick={()=>setShowLoginDetails(!showLoginDetails)} className="px-4 py-2 bg-amber-700 text-white rounded-xl text-xs font-black flex gap-2"><Key className="w-4 h-4"/>{showLoginDetails?'Hide':'Show'} Login</button><button onClick={()=>{setShowCreateUser(!showCreateUser); refreshAutoIds();}} className="px-4 py-2 bg-[#0a4d2e] text-white rounded-xl text-xs font-black flex gap-2"><UserPlus className="w-4 h-4"/> Create User - Editable IDs</button></div></div>
-          <div className="flex gap-2"><input value={searchResult} onChange={e=>setSearchResult(e.target.value)} placeholder="Search Name, Email, Matric, Staff ID" className="flex-1 p-3 border-2 rounded-xl text-xs"/><select value={userFilter} onChange={e=>setUserFilter(e.target.value as any)} className="p-3 border-2 rounded-xl text-xs font-black"><option value="ALL">ALL - {users.length}</option><option value="STUDENT">STUDENTS</option><option value="STAFF">STAFF</option></select></div>
+          <div className="flex gap-2"><input value={searchResult} onChange={e=>setSearchResult(e.target.value)} placeholder="Search Name, Email, Matric, Staff ID, Hostel No" className="flex-1 p-3 border-2 rounded-xl text-xs"/><select value={userFilter} onChange={e=>setUserFilter(e.target.value as any)} className="p-3 border-2 rounded-xl text-xs font-black"><option value="ALL">ALL - {users.length}</option><option value="STUDENT">STUDENTS</option><option value="STAFF">STAFF</option></select></div>
           {showCreateUser && (
             <div className="bg-slate-50 border-2 rounded-3xl p-4">
-              <div className="flex gap-2 mb-4"><button onClick={()=>setUserType('STUDENT')} className={`px-4 py-2 rounded-xl text-xs font-black ${userType==='STUDENT'?'bg-blue-700 text-white':'bg-white border'}`}>STUDENT - Auto LCNS/ND/2026/001 Editable</button><button onClick={()=>setUserType('STAFF')} className={`px-4 py-2 rounded-xl text-xs font-black ${userType==='STAFF'?'bg-emerald-700 text-white':'bg-white border'}`}>STAFF - Auto LCNS/ST/2026/001 Editable</button></div>
+              <div className="flex gap-2 mb-4"><button type="button" onClick={()=>setUserType('STUDENT')} className={`px-4 py-2 rounded-xl text-xs font-black ${userType==='STUDENT'?'bg-blue-700 text-white':'bg-white border'}`}>STUDENT - Auto LCNS/ND/2026/01 Editable</button><button type="button" onClick={()=>setUserType('STAFF')} className={`px-4 py-2 rounded-xl text-xs font-black ${userType==='STAFF'?'bg-emerald-700 text-white':'bg-white border'}`}>STAFF - Auto LCNS/ST/2026/01 Editable</button></div>
               <form onSubmit={(e)=>{e.preventDefault(); handleCreateUser();}} className="space-y-4">
                 <div className="bg-white border-2 rounded-2xl p-4">
                   <h4 className="font-black text-[11px] flex justify-between">USER DETAILS + AUTO IDs (Editable Before Saving) <button type="button" onClick={refreshAutoIds} className="px-2 py-1 bg-slate-900 text-white rounded-lg text-[10px] flex gap-1"><RefreshCw className="w-3 h-3"/> Regenerate IDs</button></h4>
@@ -415,23 +428,36 @@ export const AdminDashboard: React.FC = () => {
                     <div><label className="text-[11px] font-bold">Phone *</label><input value={newUser.phone} onChange={e=>setNewUser({...newUser,phone:e.target.value})} className="w-full mt-1 p-3 border-2 rounded-xl text-xs" required/></div>
                     <div><label className="text-[11px] font-bold">Sex *</label><select value={newUser.sex} onChange={e=>setNewUser({...newUser,sex:e.target.value})} className="w-full mt-1 p-3 border-2 rounded-xl text-xs font-black"><option value="MALE">MALE</option><option value="FEMALE">FEMALE</option></select></div>
                     {userType==='STUDENT' && <div><label className="text-[11px] font-bold">Level * STUDENT ONLY</label><select value={newUser.level} onChange={e=>setNewUser({...newUser,level:e.target.value})} className="w-full mt-1 p-3 border-2 border-blue-500 rounded-xl text-xs font-black"><option>ND1</option><option>ND2</option><option>HND1</option><option>HND2</option></select></div>}
-                    <div><label className="text-[11px] font-bold">State of Origin *</label><select value={newUser.stateOfOrigin} onChange={e=>{ const st=e.target.value; setNewUser({...newUser,stateOfOrigin:st, lga:getLgas(st)[0]}); }} className="w-full mt-1 p-3 border-2 rounded-xl text-xs"><option value="">Select State</option>{ALL_STATES.map(s=><option key={s} value={s}>{s}</option>)}</select></div>
-                    <div><label className="text-[11px] font-bold">LGA *</label><select value={newUser.lga} onChange={e=>setNewUser({...newUser,lga:e.target.value})} className="w-full mt-1 p-3 border-2 rounded-xl text-xs"><option value="">Select LGA</option>{getLgas(newUser.stateOfOrigin).map(l=><option key={l} value={l}>{l}</option>)}<option value="Other">Other</option></select></div>
+                    <div><label className="text-[11px] font-bold">State of Origin * - Type Manually</label><input value={newUser.stateOfOrigin} onChange={e=>setNewUser({...newUser,stateOfOrigin:e.target.value})} placeholder="Type State e.g. Benue" className="w-full mt-1 p-3 border-2 rounded-xl text-xs font-bold" /></div>
+                    <div><label className="text-[11px] font-bold">LGA * - Type Manually</label><input value={newUser.lga} onChange={e=>setNewUser({...newUser,lga:e.target.value})} placeholder="Type LGA e.g. Gboko" className="w-full mt-1 p-3 border-2 rounded-xl text-xs font-bold" /></div>
                     <div><label className="text-[11px] font-bold">Role *</label><select value={newUser.role} onChange={e=>setNewUser({...newUser,role:e.target.value})} className="w-full mt-1 p-3 border-2 rounded-xl text-xs font-black"><option>STUDENT</option><option>LECTURER</option><option>HOD</option><option>EXAM_OFFICER</option><option>PROVOST</option><option>REGISTRAR</option><option>BURSAR</option><option>ADMIN</option></select></div>
                     <div><label className="text-[11px] font-bold">Department</label><input value={newUser.department} onChange={e=>setNewUser({...newUser,department:e.target.value})} className="w-full mt-1 p-3 border-2 rounded-xl text-xs" placeholder="Nursing"/></div>
+                    <div><label className="text-[11px] font-bold">Address</label><input value={newUser.address} onChange={e=>setNewUser({...newUser,address:e.target.value})} className="w-full mt-1 p-3 border-2 rounded-xl text-xs" placeholder="Home Address"/></div>
+                    <div><label className="text-[11px] font-bold">Parent Name</label><input value={newUser.parentName} onChange={e=>setNewUser({...newUser,parentName:e.target.value})} className="w-full mt-1 p-3 border-2 rounded-xl text-xs" placeholder="Parent / Guardian Name"/></div>
+                    <div><label className="text-[11px] font-bold">Parent Phone</label><input value={newUser.parentPhone} onChange={e=>setNewUser({...newUser,parentPhone:e.target.value})} className="w-full mt-1 p-3 border-2 rounded-xl text-xs" placeholder="Parent Phone"/></div>
                   </div>
+                  {userType==='STUDENT' && (
+                    <div className="mt-4 bg-blue-50 border-2 border-blue-300 rounded-2xl p-4">
+                      <h5 className="font-black text-xs">🏠 STUDENT ACCOMMODATION</h5>
+                      <div className="grid md:grid-cols-2 gap-3 mt-3">
+                        <div><label className="text-[11px] font-bold">Staying In Hostel or Off Campus? *</label><select value={newUser.staying} onChange={e=>setNewUser({...newUser,staying:e.target.value})} className="w-full mt-1 p-3 border-2 border-blue-500 rounded-xl text-xs font-black"><option value="HOSTEL">HOSTEL</option><option value="OFF-CAMPUS">OFF-CAMPUS</option></select></div>
+                        {newUser.staying==='HOSTEL' && <div><label className="text-[11px] font-bold">Hostel Number *</label><input value={newUser.hostelNumber} onChange={e=>setNewUser({...newUser,hostelNumber:e.target.value})} placeholder="e.g. Hostel A - Room 12 / Block B - 05" className="w-full mt-1 p-3 border-2 border-blue-500 rounded-xl text-xs font-black" /></div>}
+                        {newUser.staying==='OFF-CAMPUS' && <div><label className="text-[11px] font-bold">Off-Campus Address (Optional)</label><input value={newUser.hostelNumber} onChange={e=>setNewUser({...newUser,hostelNumber:e.target.value})} placeholder="e.g. Behind School, Gboko" className="w-full mt-1 p-3 border-2 rounded-xl text-xs" /></div>}
+                      </div>
+                    </div>
+                  )}
                   <div className="mt-5 bg-amber-50 border-2 border-amber-400 rounded-2xl p-4">
                     <h5 className="font-black text-xs flex gap-2"><Key className="w-4 h-4"/> AUTO GENERATED LOGIN IDs - YOU CAN EDIT BEFORE SAVING</h5>
                     <div className="grid md:grid-cols-3 gap-3 mt-3">
                       {userType==='STUDENT' ? (
                         <div className="md:col-span-2">
-                          <label className="text-[11px] font-bold text-blue-800">Matric Number * Auto: LCNS/ND/2026/001 - Editable</label>
-                          <input value={autoMatric} onChange={e=>setAutoMatric(e.target.value)} className="w-full mt-1 p-3 border-2 border-blue-500 bg-blue-50 rounded-xl text-xs font-black font-mono" placeholder="LCNS/ND/2026/001" required/>
+                          <label className="text-[11px] font-bold text-blue-800">Matric Number * Auto: LCNS/ND/2026/01 - Editable</label>
+                          <input value={autoMatric} onChange={e=>setAutoMatric(e.target.value)} className="w-full mt-1 p-3 border-2 border-blue-500 bg-blue-50 rounded-xl text-xs font-black font-mono" placeholder="LCNS/ND/2026/01" required/>
                         </div>
                       ) : (
                         <div className="md:col-span-2">
-                          <label className="text-[11px] font-bold text-emerald-800">Staff ID * Auto: LCNS/ST/2026/001 - Editable</label>
-                          <input value={autoStaffId} onChange={e=>setAutoStaffId(e.target.value)} className="w-full mt-1 p-3 border-2 border-emerald-500 bg-emerald-50 rounded-xl text-xs font-black font-mono" placeholder="LCNS/ST/2026/001" required/>
+                          <label className="text-[11px] font-bold text-emerald-800">Staff ID * Auto: LCNS/ST/2026/01 - Editable</label>
+                          <input value={autoStaffId} onChange={e=>setAutoStaffId(e.target.value)} className="w-full mt-1 p-3 border-2 border-emerald-500 bg-emerald-50 rounded-xl text-xs font-black font-mono" placeholder="LCNS/ST/2026/01" required/>
                         </div>
                       )}
                       <div>
@@ -439,7 +465,7 @@ export const AdminDashboard: React.FC = () => {
                         <input value={autoPassword} onChange={e=>setAutoPassword(e.target.value)} className="w-full mt-1 p-3 border-2 border-amber-500 bg-yellow-50 rounded-xl text-xs font-black font-mono" placeholder="Lcns@33" required/>
                       </div>
                     </div>
-                    <p className="text-[10px] mt-2 font-bold text-slate-600">You can manually edit Matric/Staff ID and Password before saving. Example: Change to LCNS/ND/2026/010 or custom password.</p>
+                    <p className="text-[10px] mt-2 font-bold text-slate-600">You can manually edit Matric/Staff ID and Password before saving. Example: Change to LCNS/ND/2026/02 or custom password.</p>
                   </div>
                   <div className="mt-3"><label className="text-[11px] font-bold">Upload Picture</label><input type="file" accept="image/*" onChange={handleImgUpload} className="w-full mt-1 p-3 border-2 border-dashed rounded-xl text-xs file:bg-slate-900 file:text-white file:rounded-xl file:border-0 file:px-4 file:py-2"/>{newUser.staffImage && <div className="mt-2 h-32 w-32 rounded-xl overflow-hidden border-2"><img src={newUser.staffImage} className="w-full h-full object-cover"/></div>}</div>
                 </div>
@@ -448,7 +474,7 @@ export const AdminDashboard: React.FC = () => {
             </div>
           )}
           {showLoginDetails && (
-            <div className="bg-amber-50 border-2 border-amber-400 rounded-3xl p-4"><h4 className="font-black text-sm flex gap-2"><Key className="w-4 h-4"/> All Users - Editable IDs Saved</h4><div className="mt-3 overflow-x-auto border-2 rounded-xl bg-white"><table className="w-full text-[11px]"><thead className="bg-slate-900 text-white"><tr><th className="p-2 text-left">Photo+Name+Sex</th><th className="p-2">Role</th><th className="p-2">Email</th><th className="p-2">Matric/StaffID</th><th className="p-2">Password</th><th className="p-2">Status</th><th className="p-2 text-center">Action</th></tr></thead><tbody>{filteredUsers.map((u:any)=><tr key={u.email} className="border-b"><td className="p-2"><div className="flex gap-2 items-center">{u.staffImage?<img src={u.staffImage} className="w-10 h-10 rounded-full object-cover border"/>:<div className="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center text-[10px] font-black">{(u.fullName||'A')[0]}</div>}<div><p className="font-black">{u.fullName}</p><p className="text-[10px]">{u.sex} {u.level?`- ${u.level}`:''}</p></div></div></td><td className="p-2"><span className={`px-2 py-1 rounded-full text-[10px] font-black ${getRoleColor(u.role)}`}>{u.role}</span></td><td className="p-2">{u.email}</td><td className="p-2 font-mono font-black">{u.loginId||u.matricNumber||u.staffId}</td><td className="p-2 font-mono"><span className="flex gap-1 items-center bg-yellow-50 px-2 py-1 rounded border font-black">{showPasswords[u.email]? (u.password||STRONG_PASSWORD) : '••••••'}<button onClick={()=>setShowPasswords({...showPasswords,[u.email]:!showPasswords[u.email]})} className="ml-1 p-1 bg-white border rounded">{showPasswords[u.email]?<EyeOff className="w-3 h-3"/>:<Eye className="w-3 h-3"/>}</button></span></td><td className="p-2"><span className={`px-2 py-1 rounded-full text-[10px] font-black ${u.status==='ACTIVE'?'bg-emerald-100 text-emerald-800':'bg-red-100 text-red-800'}`}>{u.status}</span></td><td className="p-2 text-center"><button onClick={()=>deleteUser(u.email, u.fullName)} className="px-2 py-1 bg-red-600 text-white rounded-lg text-[10px]">Delete</button></td></tr>)}</tbody></table></div></div>
+            <div className="bg-amber-50 border-2 border-amber-400 rounded-3xl p-4"><h4 className="font-black text-sm flex gap-2"><Key className="w-4 h-4"/> All Users - Editable IDs Saved</h4><div className="mt-3 overflow-x-auto border-2 rounded-xl bg-white"><table className="w-full text-[11px]"><thead className="bg-slate-900 text-white"><tr><th className="p-2 text-left">Photo+Name+Sex</th><th className="p-2">Role</th><th className="p-2">Email</th><th className="p-2">Matric/StaffID</th><th className="p-2">State/LGA</th><th className="p-2">Hostel</th><th className="p-2">Password</th><th className="p-2">Status</th><th className="p-2 text-center">Action</th></tr></thead><tbody>{filteredUsers.map((u:any)=><tr key={u.email} className="border-b"><td className="p-2"><div className="flex gap-2 items-center">{u.staffImage?<img src={u.staffImage} className="w-10 h-10 rounded-full object-cover border"/>:<div className="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center text-[10px] font-black">{(u.fullName||'A')[0]}</div>}<div><p className="font-black">{u.fullName}</p><p className="text-[10px]">{u.sex} {u.level?`- ${u.level}`:''}</p></div></div></td><td className="p-2"><span className={`px-2 py-1 rounded-full text-[10px] font-black ${getRoleColor(u.role)}`}>{u.role}</span></td><td className="p-2">{u.email}</td><td className="p-2 font-mono font-black">{u.loginId||u.matricNumber||u.staffId}</td><td className="p-2">{u.stateOfOrigin} / {u.lga}</td><td className="p-2">{u.role==='STUDENT' ? (u.staying ? `${u.staying}${u.staying==='HOSTEL' ? ` - ${u.hostelNumber}` : ''}` : '-') : '-'}</td><td className="p-2 font-mono"><span className="flex gap-1 items-center bg-yellow-50 px-2 py-1 rounded border font-black">{showPasswords[u.email]? (u.password||STRONG_PASSWORD) : '••••••'}<button onClick={()=>setShowPasswords({...showPasswords,[u.email]:!showPasswords[u.email]})} className="ml-1 p-1 bg-white border rounded">{showPasswords[u.email]?<EyeOff className="w-3 h-3"/>:<Eye className="w-3 h-3"/>}</button></span></td><td className="p-2"><span className={`px-2 py-1 rounded-full text-[10px] font-black ${u.status==='ACTIVE'?'bg-emerald-100 text-emerald-800':'bg-red-100 text-red-800'}`}>{u.status}</span></td><td className="p-2 text-center"><button onClick={()=>deleteUser(u.email, u.fullName)} className="px-2 py-1 bg-red-600 text-white rounded-lg text-[10px]">Delete</button></td></tr>)}</tbody></table></div></div>
           )}
         </div>
       )}
