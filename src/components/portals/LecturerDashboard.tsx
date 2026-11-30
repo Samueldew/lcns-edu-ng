@@ -16,6 +16,7 @@ export const LecturerDashboard: React.FC = () => {
   const [results, setResults] = useState<any[]>([]);
   const [saved, setSaved] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const [cbtExams, setCbtExams] = useState<any[]>(() => { try { return JSON.parse(localStorage.getItem('lcns_cbt_exams') || '[]'); } catch { return []; } });
   const [cbtAttempts, setCbtAttempts] = useState<any[]>(() => { try { return JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]'); } catch { return []; } });
@@ -48,15 +49,20 @@ export const LecturerDashboard: React.FC = () => {
     };
   };
 
+  const getCurrentUser = () => {
+    const keys = ['lcns_erp_current_user', 'lcns-current-user', 'lcns_current_user', 'lcns_user', 'lcns_logged_in_user', 'user'];
+    for (const k of keys) {
+      const v = localStorage.getItem(k);
+      if (v) { try { const parsed = JSON.parse(v); if (parsed?.email) return parsed; } catch {} }
+    }
+    const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
+    return allUsers.find((u: any) => ['LECTURER', 'HOD'].includes(u.role)) || { fullName: 'Nurse Emmanuel Gbaorun', email: 'lecturer@lcns.edu.ng', id: 'lec-1', role: 'LECTURER' };
+  };
+
+  // ===== FIXED LOAD - ASSIGN ONCE WORKS =====
   const load = async () => {
     try {
-      const keys = ['lcns_erp_current_user', 'lcns-current-user', 'lcns_current_user', 'lcns_user'];
-      let user: any = null;
-      for (const k of keys) { const v = localStorage.getItem(k); if (v) { try { user = JSON.parse(v); break; } catch {} } }
-      if (!user) {
-        const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
-        user = allUsers.find((u: any) => ['LECTURER', 'HOD'].includes(u.role)) || { fullName: 'Nurse Emmanuel Gbaorun', email: 'lecturer@lcns.edu.ng', id: 'lec-1', role: 'LECTURER' };
-      }
+      const user = getCurrentUser();
       setCurrentUser(user);
       const myEmail = (user?.email || '').toLowerCase().trim();
       const myId = user?.id || '';
@@ -81,28 +87,39 @@ export const LecturerDashboard: React.FC = () => {
           credit_unit: getUnit(c),
           level: getLevel(c),
           semester: getSemester(c),
-          session: c.session || '2025/2026',
+          session: c.session || selectedSession || '2025/2026',
           lecturer_email: user.email,
           lecturer_name: user.fullName || user.full_name,
         });
       };
 
-      // ===== 1. DIRECT: courses TABLE where lecturer_email = my email (Registrar Fix 1) =====
+      // 1. BEST METHOD: Fetch ALL courses, filter in JS (bypasses ilike / RLS / case bugs)
       if (sb && myEmail) {
         try {
-          const { data } = await sb.from('courses').select('*').ilike('lecturer_email', myEmail);
-          if (data && data.length > 0) data.forEach(pushCourse);
-        } catch (e) { console.log('courses by email failed', e); }
+          const { data, error } = await sb.from('courses').select('*');
+          if (!error && data) {
+            data.forEach((c: any) => {
+              const lecEmail = (c.lecturer_email || '').toLowerCase().trim();
+              if (lecEmail === myEmail) pushCourse(c);
+            });
+          }
+          // If that found nothing, try direct eq as backup
+          if (display.length === 0) {
+            const { data: data2 } = await sb.from('courses').select('*').eq('lecturer_email', myEmail);
+            if (data2) data2.forEach(pushCourse);
+          }
+        } catch (e) { console.log('courses load failed', e); }
       }
 
-      // ===== 2. course_assignments TABLE where lecturer_email = my email =====
-      if (sb && myEmail) {
+      // 2. course_assignments TABLE - also filter in JS
+      if (sb && myEmail && display.length === 0) {
         try {
-          const { data: assigns } = await sb.from('course_assignments').select('*').ilike('lecturer_email', myEmail);
-          if (assigns && assigns.length > 0) {
-            const allCourses = sb ? (await sb.from('courses').select('*')).data || [] : [];
-            for (const a of assigns) {
-              const full = allCourses.find((c: any) => c.id === a.course_id || c.course_code === a.course_code);
+          const { data: assigns } = await sb.from('course_assignments').select('*');
+          const mine = (assigns || []).filter((a: any) => (a.lecturer_email || '').toLowerCase().trim() === myEmail || a.lecturer_id === myId);
+          if (mine.length > 0) {
+            const { data: allCourses } = await sb.from('courses').select('*');
+            for (const a of mine) {
+              const full = (allCourses || []).find((c: any) => c.id === a.course_id || c.course_code === a.course_code);
               pushCourse({
                 id: full?.id || a.course_id || a.course_code,
                 course_code: a.course_code || full?.course_code,
@@ -116,10 +133,10 @@ export const LecturerDashboard: React.FC = () => {
               });
             }
           }
-        } catch (e) { console.log('assignments by email failed', e); }
+        } catch (e) { console.log('assignments load failed', e); }
       }
 
-      // ===== 3. FALLBACK: ApiService by ID (old way) =====
+      // 3. FALLBACK: ApiService by ID
       if (display.length === 0) {
         try {
           if (user?.id) {
@@ -143,54 +160,37 @@ export const LecturerDashboard: React.FC = () => {
         } catch (e) { console.log('ApiService lecturer courses failed', e); }
       }
 
-      // ===== 4. FALLBACK: localStorage lcns_lecturer_courses (by email OR id OR name) =====
+      // 4. FALLBACK: localStorage
       if (display.length === 0) {
         const localMap = JSON.parse(localStorage.getItem('lcns_lecturer_courses') || '[]');
         const allCourses = JSON.parse(localStorage.getItem('lcns_courses') || '[]');
         const mineLocal = localMap.filter((m: any) => {
           const em = (m.lecturer_email || '').toLowerCase();
           const nm = (m.lecturer_name || m.lecturer || '').toLowerCase();
-          return !myEmail ? true : (em === myEmail || m.lecturer_email === myId || m.lecturer_id === myId || nm === myName || m.lecturer === myEmail);
+          return em === myEmail || m.lecturer_email === myId || m.lecturer_id === myId || nm === myName;
         });
-        if (mineLocal.length > 0) {
-          mineLocal.forEach((m: any) => {
-            const full = allCourses.find((c: any) => (c.course_code === m.course_code || c.code === m.course_code || c.id === m.course_id));
-            pushCourse({
-              id: m.course_id || m.course_code,
-              course_code: m.course_code || m.course,
-              course_title: m.title || full?.course_title || full?.title || m.course_code,
-              credit_unit: full?.credit_unit ?? full?.unit ?? m.credit_unit ?? 2,
-              level: m.level || full?.level || 'ND1',
-              semester: m.semester || full?.semester || 'First Semester',
-              session: m.session || '2025/2026',
-            });
+        mineLocal.forEach((m: any) => {
+          const full = allCourses.find((c: any) => (c.course_code === m.course_code || c.code === m.course_code || c.id === m.course_id));
+          pushCourse({
+            id: m.course_id || m.course_code,
+            course_code: m.course_code || m.course,
+            course_title: m.title || full?.course_title || full?.title || m.course_code,
+            credit_unit: full?.credit_unit ?? full?.unit ?? m.credit_unit ?? 2,
+            level: m.level || full?.level || 'ND1',
+            semester: m.semester || full?.semester || 'First Semester',
+            session: m.session || '2025/2026',
           });
-        }
-      }
-
-      // ===== 5. LAST FALLBACK: lcns_courses where lecturer_email = me =====
-      if (display.length === 0) {
-        const allCourses = JSON.parse(localStorage.getItem('lcns_courses') || '[]');
-        const mine = allCourses.filter((c: any) => (c.lecturer_email || '').toLowerCase() === myEmail || c.lecturer_email === myId);
-        mine.forEach(pushCourse);
-      }
-
-      // ===== 6. VERY LAST: old allocated list =====
-      if (display.length === 0) {
-        const all = JSON.parse(localStorage.getItem('lcns_allocated_courses') || '[]');
-        const mine = all.filter((c: any) => !myEmail ? true : ((c.lecturerEmail || '').toLowerCase() === myEmail || c.lecturerId === myId || (c.lecturer_email || '').toLowerCase() === myEmail));
-        const oldDisplay = mine.length > 0 ? mine : [];
-        oldDisplay.forEach((c: any) => pushCourse(c));
+        });
       }
 
       setMyCourses(display);
       if (display.length > 0 && !selectedCourse) {
         setSelectedCourse(getCode(display[0]));
         setSelectedLevel(getLevel(display[0]));
-        setSelectedSession(display[0].session || selectedSession);
         setSelectedSemester(getSemester(display[0]).includes('Second') ? 'Second Semester' : 'First Semester');
       }
-      if (display.length === 0) setStatus('No courses assigned yet - Ask Registrar to assign again from his Assign tab');
+      if (display.length === 0) setStatus('No courses assigned yet - Ask Registrar to assign again from his Assign tab. Then tap REFRESH below.');
+      else setStatus(null);
       const res = JSON.parse(localStorage.getItem('lcns_scores') || '[]');
       setResults(res);
       setCbtExams(JSON.parse(localStorage.getItem('lcns_cbt_exams') || '[]'));
@@ -198,7 +198,23 @@ export const LecturerDashboard: React.FC = () => {
     } catch (e) { console.log(e); }
   };
 
-  useEffect(() => { load(); const h = () => load(); window.addEventListener('lcns_storage_update', h); return () => window.removeEventListener('lcns_storage_update', h); }, []);
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    setStatus('Refreshing from Registrar...');
+    await load();
+    setRefreshing(false);
+    setStatus('Refreshed! If Registrar assigned you, you will see it now.');
+    setTimeout(() => setStatus(null), 4000);
+  };
+
+  useEffect(() => {
+    load();
+    const h = () => load();
+    window.addEventListener('lcns_storage_update', h);
+    // Auto-refresh every 10 seconds so Registrar assign appears WITHOUT logout
+    const iv = setInterval(() => load(), 10000);
+    return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); };
+  }, []);
 
   const loadStudentsOfferingCourse = async () => {
     if (!selectedCourse) { setStatus('Select course'); return; }
@@ -338,6 +354,7 @@ export const LecturerDashboard: React.FC = () => {
         <h1 className="text-2xl font-black uppercase">Lecturer Portal - {currentUser?.fullName || 'Academic Staff'} - {selectedSession}</h1>
         <p className="text-xs text-blue-200 mt-1">{currentUser?.email} - Score Sheet Shows ONLY Registered Students - {selectedCourse} - {selectedLevel}</p>
         {status && (<div className="mt-3 p-3 bg-emerald-500/20 border border-emerald-400 rounded-xl text-xs font-bold">{status}</div>)}
+        <button onClick={handleRefresh} disabled={refreshing} className="mt-3 px-4 py-2 bg-white text-blue-900 rounded-xl text-xs font-black disabled:opacity-50">{refreshing ? 'Refreshing...' : '🔄 REFRESH MY COURSES - Click after Registrar assigns'}</button>
       </div>
       <div className="flex flex-wrap gap-2 bg-white p-2 rounded-2xl border shadow-sm">
         <button onClick={() => setActiveTab('my_courses')} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'my_courses' ? 'bg-blue-700 text-white' : 'bg-blue-50 border-2 border-blue-300 text-blue-800'}`}>📚 My Courses ({myCourses.length})</button>
@@ -356,7 +373,7 @@ export const LecturerDashboard: React.FC = () => {
               <button onClick={() => { setSelectedCourse(getCode(c)); setSelectedLevel(getLevel(c)); setSelectedSession(c.session || selectedSession); setSelectedSemester(getSemester(c).includes('Second') ? 'Second Semester' : 'First Semester'); setActiveTab('scores'); }} className="w-full mt-3 py-2.5 bg-emerald-800 text-white rounded-xl text-[11px] font-black">Enter Scores - Only Registered Students</button>
             </div>
           ))}
-          {myCourses.length === 0 && (<div className="md:col-span-2 bg-white p-8 rounded-2xl text-center text-gray-500 text-sm">No courses assigned to you yet.<br />Registrar needs to assign a course to you.<br />Ask Registrar to assign from his Assign tab.</div>)}
+          {myCourses.length === 0 && (<div className="md:col-span-2 bg-white p-8 rounded-2xl text-center text-gray-500 text-sm">No courses assigned to you yet.<br />Registrar needs to assign a course to you.<br />Ask Registrar to assign from his Assign tab.<br /><button onClick={handleRefresh} className="mt-3 px-4 py-2 bg-blue-700 text-white rounded-xl text-xs font-black">🔄 REFRESH - Check Again</button></div>)}
         </div>
       )}
 
