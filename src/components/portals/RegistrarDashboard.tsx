@@ -22,6 +22,7 @@ const RegistrarDashboard = () => {
   const [assignCourse, setAssignCourse] = useState('');
   const [assignLecturer, setAssignLecturer] = useState('');
   const [assignments, setAssignments] = useState<any[]>([]);
+  const [assigning, setAssigning] = useState(false);
 
   const [filterLevel, setFilterLevel] = useState('ALL');
   const [filterSemester, setFilterSemester] = useState('ALL');
@@ -51,33 +52,37 @@ const RegistrarDashboard = () => {
       if (supCourses && supCourses.length > 0) {
         setCourses(supCourses);
         localStorage.setItem('lcns_courses', JSON.stringify(supCourses));
+      } else {
+        // Fallback: direct supabase
+        const { data } = await supabase.from('courses').select('*').order('course_code');
+        if (data && data.length > 0) {
+          setCourses(data);
+          localStorage.setItem('lcns_courses', JSON.stringify(data));
+        }
       }
     } catch (e) { console.log('courses fallback to localStorage', e); }
     try {
-      const supLecturers = await ApiService.getAllLecturers();
-      if (supLecturers && supLecturers.length > 0) {
+      // FIX: Load lecturers DIRECTLY from Supabase users, not just localStorage
+      const { data: supUsers } = await supabase.from('users').select('*').in('role', ['LECTURER', 'HOD']);
+      if (supUsers && supUsers.length > 0) {
+        setLecturers(supUsers);
         const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
-        const hods = allUsers.filter((u: any) => u.role === 'HOD');
-        const merged = [...supLecturers, ...hods.filter((h: any) => !supLecturers.find((s: any) => s.id === h.id))];
-        setLecturers(merged);
+        const mergedUsers = [...allUsers.filter((u: any) => !supUsers.find((s: any) => s.email?.toLowerCase() === u.email?.toLowerCase())), ...supUsers];
+        localStorage.setItem('lcns_users', JSON.stringify(mergedUsers));
+      } else {
+        const supLecturers = await ApiService.getAllLecturers();
+        if (supLecturers && supLecturers.length > 0) {
+          setLecturers(supLecturers);
+        }
       }
     } catch (e) { console.log('lecturers fallback', e); }
     try {
       const supAssignments = await ApiService.getAllAssignments();
-      setAssignments(supAssignments || []);
-      if (supAssignments && supAssignments.length > 0) {
-        const localMap = supAssignments.map((a: any) => ({
-          course_code: a.course_code || a.course_id,
-          course: a.course_code || a.course_id,
-          course_id: a.course_id,
-          lecturer_email: a.lecturer_email || a.lecturer_id,
-          lecturer: a.lecturer_name,
-          lecturer_name: a.lecturer_name,
-          lecturer_id: a.lecturer_id,
-          level: a.level,
-          semester: a.semester
-        }));
-        localStorage.setItem('lcns_lecturer_courses', JSON.stringify(localMap));
+      if (supAssignments) setAssignments(supAssignments || []);
+      // Also try direct table if ApiService returns empty
+      if (!supAssignments || supAssignments.length === 0) {
+        const { data: directAssign } = await supabase.from('course_assignments').select('*');
+        if (directAssign) setAssignments(directAssign);
       }
     } catch (e) { console.log('assignments fallback', e); }
   };
@@ -88,10 +93,6 @@ const RegistrarDashboard = () => {
     const iv = setInterval(() => {
       setHodInbox(JSON.parse(localStorage.getItem('lcns_results_registrar_inbox') || localStorage.getItem('lcns_hod_forwarded') || '[]'));
       setStudents(JSON.parse(localStorage.getItem('lcns_users') || '[]').filter((u: any) => u.role === 'STUDENT'));
-      setLecturers((prev) => {
-        const localLecs = JSON.parse(localStorage.getItem('lcns_users') || '[]').filter((u: any) => u.role === 'LECTURER' || u.role === 'HOD');
-        return localLecs.length > prev.length ? localLecs : prev;
-      });
     }, 3000);
     return () => clearInterval(iv);
   }, []);
@@ -152,44 +153,76 @@ const RegistrarDashboard = () => {
     window.dispatchEvent(new Event('lcns_storage_update'));
   };
 
-  // ===== FIXED ASSIGN - Saves EMAIL + NAME in courses + course_assignments + localStorage =====
+  // ===== FIXED ASSIGN - Checks Supabase error, lowercases email, uses course_code =====
   const handleAssignCourse = async () => {
     if (!assignCourse || !assignLecturer) { alert('Select Course and Lecturer'); return; }
     const courseObj = courses.find((c: any) => getCode(c) === assignCourse || c.id === assignCourse);
     const title = courseObj ? getTitle(courseObj) : assignCourse;
     const level = courseObj ? getLevel(courseObj) : 'ND1';
     const semester = courseObj ? getSemester(courseObj) : 'First';
-    const lecturerObj = lecturers.find((l: any) => l.email === assignLecturer || l.id === assignLecturer);
-    const lecturerName = lecturerObj?.full_name || lecturerObj?.fullName || assignLecturer;
-    const lecturerEmail = lecturerObj?.email || assignLecturer;
-    const lecturerId = lecturerObj?.id || assignLecturer;
+    const lecturerObj = lecturers.find((l: any) => l.email?.toLowerCase() === assignLecturer.toLowerCase() || l.id === assignLecturer);
+    const lecturerName = lecturerObj?.full_name || lecturerObj?.fullName || lecturerObj?.name || assignLecturer;
+    const lecturerEmail = (lecturerObj?.email || assignLecturer).toLowerCase().trim();
+    const lecturerId = lecturerObj?.id || lecturerEmail;
 
-    try { await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('course_code', assignCourse); if (courseObj?.id) await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('id', courseObj.id); } catch (e) { console.log('courses update failed', e); }
-    try { await supabase.from('course_assignments').upsert({ course_id: courseObj?.id || assignCourse, course_code: assignCourse, lecturer_email: lecturerEmail, lecturer_name: lecturerName, lecturer_id: lecturerId, level, semester, session: currentSession }, { onConflict: 'course_id' }); } catch (e) { console.log('assignments upsert failed', e); }
-    try { if (courseObj?.id) await ApiService.assignLecturer(courseObj.id, lecturerId, lecturerName); } catch {}
+    setAssigning(true);
+    try {
+      // 1. UPDATE courses table - MUST succeed
+      const { error: courseError } = await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('course_code', assignCourse);
+      if (courseError) {
+        alert("❌ FAILED to save to Supabase: " + courseError.message + "\n\nGo to Supabase > SQL and run: alter table courses disable row level security;");
+        setAssigning(false);
+        return;
+      }
+      // Also update by id if different
+      if (courseObj?.id) {
+        await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('id', courseObj.id);
+      }
 
-    const mapping = JSON.parse(localStorage.getItem('lcns_lecturer_courses') || '[]');
-    const filtered = mapping.filter((m: any) => (m.course_code || m.course) !== assignCourse);
-    filtered.push({ course_code: assignCourse, course: assignCourse, title, level, semester, lecturer_email: lecturerEmail, lecturer: lecturerName, lecturer_name: lecturerName, lecturer_id: lecturerId, assignedBy: 'Registrar', date: new Date().toISOString() });
-    localStorage.setItem('lcns_lecturer_courses', JSON.stringify(filtered));
-    const updatedCourses = courses.map((c: any) => getCode(c) === assignCourse ? { ...c, lecturer: lecturerName, lecturer_email: lecturerEmail, assigned_lecturer: lecturerName, lecturer_name: lecturerName } : c);
-    localStorage.setItem('lcns_courses', JSON.stringify(updatedCourses));
-    setCourses(updatedCourses);
-    await loadFromSupabase();
-    alert(`✅ Assigned ${assignCourse} - ${title} to ${lecturerName} (${lecturerEmail}) - He will now see it`);
+      // 2. Upsert assignments - delete old then insert (avoids onConflict error)
+      await supabase.from('course_assignments').delete().eq('course_code', assignCourse);
+      const { error: assignError } = await supabase.from('course_assignments').insert({ course_id: courseObj?.id || assignCourse, course_code: assignCourse, lecturer_email: lecturerEmail, lecturer_name: lecturerName, lecturer_id: lecturerId, level, semester, session: currentSession });
+      if (assignError) console.log('assignments insert warning (courses table already saved):', assignError);
+
+      // 3. Try ApiService too, but don't let it break us
+      try { if (courseObj?.id) await ApiService.assignLecturer(courseObj.id, lecturerId, lecturerName); } catch {}
+
+      // 4. Update local UI
+      const updatedCourses = courses.map((c: any) => getCode(c) === assignCourse ? { ...c, lecturer: lecturerName, lecturer_email: lecturerEmail, assigned_lecturer: lecturerName, lecturer_name: lecturerName } : c);
+      localStorage.setItem('lcns_courses', JSON.stringify(updatedCourses));
+      setCourses(updatedCourses);
+
+      const mapping = JSON.parse(localStorage.getItem('lcns_lecturer_courses') || '[]');
+      const filtered = mapping.filter((m: any) => (m.course_code || m.course) !== assignCourse);
+      filtered.push({ course_code: assignCourse, course: assignCourse, title, level, semester, lecturer_email: lecturerEmail, lecturer: lecturerName, lecturer_name: lecturerName, lecturer_id: lecturerId, assignedBy: 'Registrar', date: new Date().toISOString() });
+      localStorage.setItem('lcns_lecturer_courses', JSON.stringify(filtered));
+
+      await loadFromSupabase();
+      alert(`✅ Assigned ${assignCourse} - ${title} to ${lecturerName} (${lecturerEmail}) - He will now see it`);
+      setAssignCourse('');
+      setAssignLecturer('');
+    } catch (e: any) {
+      alert("Error: " + e.message);
+    } finally {
+      setAssigning(false);
+    }
   };
 
   const handleAssignFromTable = async (course: any, lecturerEmailOrId: string) => {
     if (!lecturerEmailOrId) return;
-    const lecturerObj = lecturers.find((l: any) => l.email === lecturerEmailOrId || l.id === lecturerEmailOrId);
-    const lecturerName = lecturerObj?.full_name || lecturerObj?.fullName || lecturerEmailOrId;
-    const lecturerEmail = lecturerObj?.email || lecturerEmailOrId;
-    const lecturerId = lecturerObj?.id || lecturerEmailOrId;
+    const lecturerObj = lecturers.find((l: any) => l.email?.toLowerCase() === lecturerEmailOrId.toLowerCase() || l.id === lecturerEmailOrId);
+    const lecturerName = lecturerObj?.full_name || lecturerObj?.fullName || lecturerObj?.name || lecturerEmailOrId;
+    const lecturerEmail = (lecturerObj?.email || lecturerEmailOrId).toLowerCase().trim();
+    const lecturerId = lecturerObj?.id || lecturerEmail;
     const code = getCode(course);
     const title = getTitle(course);
 
-    try { await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('course_code', code); if (course.id) await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('id', course.id); } catch {}
-    try { await supabase.from('course_assignments').upsert({ course_id: course.id || code, course_code: code, lecturer_email: lecturerEmail, lecturer_name: lecturerName, lecturer_id: lecturerId, level: getLevel(course), semester: getSemester(course), session: currentSession }, { onConflict: 'course_id' }); } catch {}
+    const { error } = await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('course_code', code);
+    if (error) { alert("❌ Failed: " + error.message); return; }
+    if (course.id) await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('id', course.id);
+
+    await supabase.from('course_assignments').delete().eq('course_code', code);
+    await supabase.from('course_assignments').insert({ course_id: course.id || code, course_code: code, lecturer_email: lecturerEmail, lecturer_name: lecturerName, lecturer_id: lecturerId, level: getLevel(course), semester: getSemester(course), session: currentSession });
     try { if (course.id) await ApiService.assignLecturer(course.id, lecturerId, lecturerName); } catch {}
 
     const updated = courses.map((cc: any) => getCode(cc) === code ? { ...cc, lecturer: lecturerName, lecturer_email: lecturerEmail, assigned_lecturer: lecturerName, lecturer_name: lecturerName } : cc);
@@ -205,8 +238,10 @@ const RegistrarDashboard = () => {
 
   const handleUnassignFromTable = async (course: any) => {
     const code = getCode(course);
-    try { await supabase.from('courses').update({ lecturer_email: null, lecturer_name: null }).eq('course_code', code); if (course.id) await supabase.from('courses').update({ lecturer_email: null, lecturer_name: null }).eq('id', course.id); } catch {}
-    try { await supabase.from('course_assignments').delete().eq('course_code', code); if (course.id) await supabase.from('course_assignments').delete().eq('course_id', course.id); } catch {}
+    await supabase.from('courses').update({ lecturer_email: null, lecturer_name: null }).eq('course_code', code);
+    if (course.id) await supabase.from('courses').update({ lecturer_email: null, lecturer_name: null }).eq('id', course.id);
+    await supabase.from('course_assignments').delete().eq('course_code', code);
+    if (course.id) await supabase.from('course_assignments').delete().eq('course_id', course.id);
     const assigned = assignments.find((a: any) => a.course_id === course.id);
     if (assigned) { try { await ApiService.unassignLecturer(assigned.id); } catch {} }
     const updated = courses.map((cc: any) => getCode(cc) === code ? { ...cc, lecturer: '', lecturer_email: '', assigned_lecturer: '', lecturer_name: '' } : cc);
@@ -329,7 +364,7 @@ const RegistrarDashboard = () => {
             <div className="grid md:grid-cols-3 gap-3 bg-purple-50 p-4 rounded-xl border-2 border-purple-300">
               <div><label className="text-xs font-bold">Select Course (from Admin)</label><select value={assignCourse} onChange={e => setAssignCourse(e.target.value)} className="w-full p-2 border rounded"><option value="">-- Choose Course --</option>{courses.map((c: any) => (<option key={getCourseId(c)} value={getCode(c)}>{getCode(c)} - {getTitle(c)} - {getUnit(c)} Units</option>))}</select></div>
               <div><label className="text-xs font-bold">Select Lecturer (from Admin)</label><select value={assignLecturer} onChange={e => setAssignLecturer(e.target.value)} className="w-full p-2 border rounded"><option value="">-- Choose Lecturer --</option>{lecturers.map((l: any) => (<option key={l.id || l.email} value={l.email}>{l.full_name || l.fullName} - {l.email}</option>))}</select></div>
-              <div className="flex items-end"><button onClick={handleAssignCourse} className="w-full bg-purple-700 text-white p-3 rounded-xl font-black">Assign Course → Lecturer Sees</button></div>
+              <div className="flex items-end"><button onClick={handleAssignCourse} disabled={assigning} className="w-full bg-purple-700 text-white p-3 rounded-xl font-black disabled:opacity-50">{assigning ? 'Assigning...' : 'Assign Course → Lecturer Sees'}</button></div>
             </div>
 
             <div className="border-2 rounded-xl overflow-x-auto">
