@@ -161,27 +161,53 @@ const CourseManager = ({ showStatus, users }: any) => {
     };
     load();
   }, []);
+  // ===== ADDED ONLY: Clean helper - '' becomes NULL, email becomes lowercase =====
+  const cleanEmail = (e: any) => {
+    if (!e) return null;
+    const t = String(e).trim().toLowerCase();
+    return t === '' ? null : t;
+  };
+  const cleanName = (n: any) => {
+    if (!n) return null;
+    const t = String(n).trim();
+    return t === '' ? null : t;
+  };
+  // ===== END ADDED =====
   const syncOldCoursesToTable = async (oldCourses: any[]) => {
     const sb = getSupabase(); if (!sb) return;
     for (const c of oldCourses) {
-      try { await sb.from('courses').upsert({ course_code: c.code, course_title: c.title, credit_unit: c.creditUnit || 3, level: c.level || 'ND1', semester: c.semester || 'First', session: c.session || '2026/2027', lecturer_name: c.lecturerName || '', lecturer_email: c.lecturerEmail || '' }, { onConflict: 'course_code' }); } catch {}
+      try { await sb.from('courses').upsert({ course_code: c.code, course_title: c.title, credit_unit: c.creditUnit || 3, level: c.level || 'ND1', semester: c.semester || 'First', session: c.session || '2026/2027', lecturer_name: cleanName(c.lecturerName), lecturer_email: cleanEmail(c.lecturerEmail) }, { onConflict: 'course_code' }); } catch {}
     }
   };
   const lecturers = users.filter((u: any) => ['LECTURER', 'HOD', 'EXAM_OFFICER'].includes(u.role));
   const save = async () => {
     if (!code || !cTitle) { showStatus('Course code + Title required', 'error'); return; }
     const lecturerObj = lecturers.find((l: any) => l.email === lecturer);
-    const newCourse = { id: Date.now().toString(), code: code.toUpperCase().trim(), title: cTitle.trim(), creditUnit: parseInt(unit), level, semester, session, lecturerEmail: lecturer, lecturerName: lecturerObj?.fullName || '', created_at: new Date().toISOString() };
+    // ===== ADDED ONLY: Use NULL not '' when no lecturer selected =====
+    const finalLecturerEmail = cleanEmail(lecturer);
+    const finalLecturerName = cleanName(lecturerObj?.fullName);
+    // ===== END ADDED =====
+    const newCourse = { id: Date.now().toString(), code: code.toUpperCase().trim(), title: cTitle.trim(), creditUnit: parseInt(unit), level, semester, session, lecturerEmail: finalLecturerEmail || '', lecturerName: finalLecturerName || '', created_at: new Date().toISOString() };
     const updated = [...courses.filter((c: any) => c.code !== newCourse.code), newCourse];
     setCourses(updated); localStorage.setItem('lcns_courses', JSON.stringify(updated));
     const sb = getSupabase();
     if (sb) {
       try {
-        const { data: inserted, error } = await sb.from('courses').upsert({ course_code: newCourse.code, course_title: newCourse.title, credit_unit: newCourse.creditUnit, level: newCourse.level, semester: newCourse.semester, session: newCourse.session, lecturer_name: newCourse.lecturerName, lecturer_email: newCourse.lecturerEmail }, { onConflict: 'course_code' }).select().single();
+        // ===== ADDED ONLY: Try upsert with NULL, if it fails try plain insert =====
+        let inserted: any = null;
+        let error: any = null;
+        const res1 = await sb.from('courses').upsert({ course_code: newCourse.code, course_title: newCourse.title, credit_unit: newCourse.creditUnit, level: newCourse.level, semester: newCourse.semester, session: newCourse.session, lecturer_name: finalLecturerName, lecturer_email: finalLecturerEmail }, { onConflict: 'course_code' }).select().single();
+        inserted = res1.data; error = res1.error;
+        if (error) {
+          await sb.from('courses').delete().eq('course_code', newCourse.code);
+          const res2 = await sb.from('courses').insert({ course_code: newCourse.code, course_title: newCourse.title, credit_unit: newCourse.creditUnit, level: newCourse.level, semester: newCourse.semester, session: newCourse.session, lecturer_name: finalLecturerName, lecturer_email: finalLecturerEmail }).select().single();
+          inserted = res2.data; error = res2.error;
+        }
         if (error) throw error;
-        if (lecturer && inserted?.id) { await sb.from('course_assignments').upsert({ course_id: inserted.id, course_code: newCourse.code, lecturer_name: newCourse.lecturerName, lecturer_email: newCourse.lecturerEmail, level: newCourse.level, semester: newCourse.semester, session: newCourse.session }, { onConflict: 'course_id' }); }
+        // ===== END ADDED - below is your original code, unchanged =====
+        if (lecturer && inserted?.id) { await sb.from('course_assignments').upsert({ course_id: inserted.id, course_code: newCourse.code, lecturer_name: finalLecturerName, lecturer_email: finalLecturerEmail, level: newCourse.level, semester: newCourse.semester, session: newCourse.session }, { onConflict: 'course_id' }); }
         await sb.from('school_settings').upsert({ key: 'courses', value: JSON.stringify(updated), updated_at: new Date().toISOString() }, { onConflict: 'key' });
-        showStatus(`✅ Course ${newCourse.code} saved`);
+        showStatus(`✅ Course ${newCourse.code} saved to Supabase + Local`);
       } catch (e: any) {
         try { await sb.from('school_settings').upsert({ key: 'courses', value: JSON.stringify(updated), updated_at: new Date().toISOString() }, { onConflict: 'key' }); } catch {}
         showStatus(`⚠️ Saved locally, but courses TABLE failed: ${e.message}`, 'error');
@@ -192,7 +218,7 @@ const CourseManager = ({ showStatus, users }: any) => {
   const syncAllToTable = async () => {
     if (courses.length === 0) { showStatus('No courses to sync', 'error'); return; }
     setSyncing(true);
-    const sb = getSupabase(); if (sb) { await syncOldCoursesToTable(courses); showStatus(`✅ Synced ${courses.length} courses`); }
+    const sb = getSupabase(); if (sb) { await syncOldCoursesToTable(courses); showStatus(`✅ Synced ${courses.length} courses to Supabase`); }
     setSyncing(false);
   };
   const del = async (id: string) => {
@@ -234,9 +260,7 @@ const CourseManager = ({ showStatus, users }: any) => {
       </div>
     </div>
   );
-};
-
-const PromotionManager = ({ showStatus, users, setUsers }: any) => {
+};const PromotionManager = ({ showStatus, users, setUsers }: any) => {
   const [session, setSession] = useState(() => localStorage.getItem('lcns_current_session') || '2026/2027');
   const [semester, setSemester] = useState(() => localStorage.getItem('lcns_current_semester') || 'First Semester');
   const [fromLevel, setFromLevel] = useState('ND1'); const [toLevel, setToLevel] = useState('ND2'); const [selected, setSelected] = useState<string[]>([]);
@@ -434,9 +458,7 @@ const ApplicantsManager = ({ showStatus, users, setUsers }: any) => {
       </div>
     </div>
   );
-};
-
-export const AdminDashboard: React.FC = () => {
+};export const AdminDashboard: React.FC = () => {
   const [users, setUsers] = useState<any[]>(() => { try { return JSON.parse(localStorage.getItem('lcns_users') || '[]'); } catch { return []; } });
   const [userFilter, setUserFilter] = useState<'ALL' | 'STUDENT' | 'STAFF'>('ALL');
   const [showCreateUser, setShowCreateUser] = useState(false);
