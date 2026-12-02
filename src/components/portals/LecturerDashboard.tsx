@@ -6,7 +6,7 @@ import { ApiService } from '../../services/api';
 export const LecturerDashboard: React.FC = () => {
   const [myCourses, setMyCourses] = useState<any[]>([]);
   const [currentUser, setCurrentUser] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<'my_courses' | 'scores' | 'submitted' | 'cbt_create'>('my_courses');
+  const [activeTab, setActiveTab] = useState<'my_courses' | 'scores' | 'submitted' | 'cbt_create' | 'materials' | 'cbt_results'>('my_courses');
   const [selectedCourse, setSelectedCourse] = useState('');
   const [selectedLevel, setSelectedLevel] = useState('ND1');
   const [selectedSession, setSelectedSession] = useState(localStorage.getItem('lcns_current_session') || '2025/2026');
@@ -26,6 +26,15 @@ export const LecturerDashboard: React.FC = () => {
     anti_cheat_enabled: true, max_warnings: 5,
     questions: [{ id: Date.now().toString(), question_text: '', option_a: '', option_b: '', option_c: '', option_d: '', correct_option: 'A', marks: 10 }]
   });
+
+  // ===== NEW: MATERIALS + CBT RESULTS STATE =====
+  const [materials, setMaterials] = useState<any[]>(() => { try { return JSON.parse(localStorage.getItem('lcns_course_materials') || '[]'); } catch { return []; } });
+  const [matTitle, setMatTitle] = useState('');
+  const [matCourse, setMatCourse] = useState('');
+  const [matFile, setMatFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [cbtResults, setCbtResults] = useState<any[]>([]);
+  const [selectedCbtExam, setSelectedCbtExam] = useState('');
 
   const getTitle = (c: any) => c.course_title || c.title || c.name || c.course_name || 'No Title';
   const getCode = (c: any) => c.course_code || c.code || c.course || '';
@@ -93,7 +102,6 @@ export const LecturerDashboard: React.FC = () => {
         });
       };
 
-      // 1. BEST METHOD: Fetch ALL courses, filter in JS (bypasses ilike / RLS / case bugs)
       if (sb && myEmail) {
         try {
           const { data, error } = await sb.from('courses').select('*');
@@ -103,7 +111,6 @@ export const LecturerDashboard: React.FC = () => {
               if (lecEmail === myEmail) pushCourse(c);
             });
           }
-          // If that found nothing, try direct eq as backup
           if (display.length === 0) {
             const { data: data2 } = await sb.from('courses').select('*').eq('lecturer_email', myEmail);
             if (data2) data2.forEach(pushCourse);
@@ -111,7 +118,6 @@ export const LecturerDashboard: React.FC = () => {
         } catch (e) { console.log('courses load failed', e); }
       }
 
-      // 2. course_assignments TABLE - also filter in JS
       if (sb && myEmail && display.length === 0) {
         try {
           const { data: assigns } = await sb.from('course_assignments').select('*');
@@ -136,7 +142,6 @@ export const LecturerDashboard: React.FC = () => {
         } catch (e) { console.log('assignments load failed', e); }
       }
 
-      // 3. FALLBACK: ApiService by ID
       if (display.length === 0) {
         try {
           if (user?.id) {
@@ -160,7 +165,6 @@ export const LecturerDashboard: React.FC = () => {
         } catch (e) { console.log('ApiService lecturer courses failed', e); }
       }
 
-      // 4. FALLBACK: localStorage
       if (display.length === 0) {
         const localMap = JSON.parse(localStorage.getItem('lcns_lecturer_courses') || '[]');
         const allCourses = JSON.parse(localStorage.getItem('lcns_courses') || '[]');
@@ -195,6 +199,9 @@ export const LecturerDashboard: React.FC = () => {
       setResults(res);
       setCbtExams(JSON.parse(localStorage.getItem('lcns_cbt_exams') || '[]'));
       setCbtAttempts(JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]'));
+      // Load materials + CBT results quietly
+      loadMaterialsForUser(user);
+      loadCbtResultsForUser(user);
     } catch (e) { console.log(e); }
   };
 
@@ -211,10 +218,153 @@ export const LecturerDashboard: React.FC = () => {
     load();
     const h = () => load();
     window.addEventListener('lcns_storage_update', h);
-    // Auto-refresh every 10 seconds so Registrar assign appears WITHOUT logout
     const iv = setInterval(() => load(), 10000);
     return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); };
   }, []);
+
+  // ===== MATERIALS: LOAD / UPLOAD / DELETE =====
+  const loadMaterialsForUser = async (userOverride?: any) => {
+    const user = userOverride || currentUser;
+    const myEmail = (user?.email || '').toLowerCase();
+    const sb = getSupabase();
+    if (sb) {
+      try {
+        const { data } = await sb.from('course_materials').select('*').order('created_at', { ascending: false });
+        if (data && data.length > 0) {
+          setMaterials(data.filter((m: any) => (m.lecturer_email || '').toLowerCase() === myEmail));
+          return;
+        }
+      } catch {}
+    }
+    const local = JSON.parse(localStorage.getItem('lcns_course_materials') || '[]');
+    setMaterials(local.filter((m: any) => (m.lecturer_email || '').toLowerCase() === myEmail));
+  };
+
+  const loadMaterials = () => loadMaterialsForUser();
+
+  const uploadMaterial = async () => {
+    if (!matTitle || !matCourse || !matFile) { setStatus('Fill Title, Course and choose PDF file'); return; }
+    if (matFile.type !== 'application/pdf' && !matFile.name.toLowerCase().endsWith('.pdf')) { setStatus('Only PDF files allowed'); return; }
+    setUploading(true);
+    try {
+      const sb = getSupabase();
+      let fileUrl = '';
+      let storageName = '';
+      if (sb) {
+        storageName = `${matCourse}_${Date.now()}_${matFile.name.replace(/\s/g, '_')}`;
+        const { error: upErr } = await sb.storage.from('course_materials').upload(storageName, matFile);
+        if (upErr) throw upErr;
+        const { data: pub } = sb.storage.from('course_materials').getPublicUrl(storageName);
+        fileUrl = pub.publicUrl;
+      } else {
+        fileUrl = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(matFile); });
+      }
+      const newMat = {
+        id: `MAT-${Date.now()}`, course_code: matCourse,
+        course_title: getCourseInfo(matCourse).title, title: matTitle,
+        file_name: storageName || matFile.name, file_url: fileUrl, file_size: matFile.size,
+        lecturer_email: currentUser?.email, lecturer_name: currentUser?.fullName || currentUser?.email,
+        level: selectedLevel, session: selectedSession, semester: selectedSemester,
+        created_at: new Date().toISOString()
+      };
+      if (sb) { try { await sb.from('course_materials').insert(newMat); } catch (e) { console.log(e); } }
+      const allLocal = JSON.parse(localStorage.getItem('lcns_course_materials') || '[]');
+      allLocal.unshift(newMat);
+      localStorage.setItem('lcns_course_materials', JSON.stringify(allLocal));
+      setMaterials([newMat, ...materials]);
+      setMatTitle(''); setMatFile(null);
+      const inp = document.getElementById('mat-file-input') as HTMLInputElement | null; if (inp) inp.value = '';
+      setStatus(`✅ PDF Uploaded! Students can now download "${matTitle}" for ${matCourse}`);
+      window.dispatchEvent(new Event('lcns_storage_update'));
+      setTimeout(() => setStatus(null), 5000);
+    } catch (e: any) { setStatus('Upload failed: ' + e.message); }
+    setUploading(false);
+  };
+
+  const deleteMaterial = async (id: string, fileName?: string) => {
+    if (!confirm('Delete this material? Students will no longer see it.')) return;
+    const sb = getSupabase();
+    if (sb && fileName) { try { await sb.storage.from('course_materials').remove([fileName]); } catch {} }
+    if (sb) { try { await sb.from('course_materials').delete().eq('id', id); } catch {} }
+    const upd = materials.filter((m: any) => m.id !== id);
+    setMaterials(upd);
+    const allLocal = JSON.parse(localStorage.getItem('lcns_course_materials') || '[]').filter((m: any) => m.id !== id);
+    localStorage.setItem('lcns_course_materials', JSON.stringify(allLocal));
+    setStatus('Material deleted');
+    window.dispatchEvent(new Event('lcns_storage_update'));
+  };
+
+  // ===== CBT RESULTS: MASTER SCORES =====
+  const loadCbtResultsForUser = async (userOverride?: any) => {
+    const user = userOverride || currentUser;
+    const myEmail = (user?.email || '').toLowerCase();
+    let local: any[] = JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]');
+    const sb = getSupabase();
+    if (sb) {
+      try {
+        const { data } = await sb.from('cbt_attempts').select('*').order('submitted_at', { ascending: false });
+        if (data && data.length > 0) local = [...data, ...local];
+      } catch {}
+    }
+    const allExams = JSON.parse(localStorage.getItem('lcns_cbt_exams') || '[]');
+    const myExamIds = allExams.filter((e: any) => (e.lecturer_email || '').toLowerCase() === myEmail).map((e: any) => e.id);
+    const myExamTitles = allExams.filter((e: any) => (e.lecturer_email || '').toLowerCase() === myEmail).map((e: any) => e.title);
+    const myCourseCodes = myCourses.map((c: any) => getCode(c));
+    const mine = local.filter((a: any) =>
+      myExamIds.includes(a.exam_id) || myExamIds.includes(a.examId) ||
+      myExamTitles.includes(a.exam_title) || myExamTitles.includes(a.examTitle) ||
+      (a.course_code && myCourseCodes.includes(a.course_code))
+    );
+    // Deduplicate by student+exam
+    const seen = new Set(); const dedup: any[] = [];
+    for (const r of mine) { const k = `${r.exam_id || r.examId}-${r.student_email}`; if (!seen.has(k)) { seen.add(k); dedup.push(r); } }
+    setCbtResults(dedup);
+    setCbtAttempts(local);
+  };
+
+  const loadCbtResults = () => loadCbtResultsForUser();
+
+  const getFilteredCbtResults = () => {
+    return cbtResults.filter((r: any) => !selectedCbtExam || r.exam_id === selectedCbtExam || r.examId === selectedCbtExam);
+  };
+
+  const downloadCbtMasterPDF = () => {
+    const filtered = getFilteredCbtResults();
+    if (filtered.length === 0) { setStatus('No submissions yet for this exam'); return; }
+    const exam = cbtExams.find((e: any) => e.id === selectedCbtExam) || { title: 'CBT Exam', course_code: filtered[0].course_code || filtered[0].courseCode };
+    const doc = new jsPDF('l', 'mm', 'a4');
+    doc.setFontSize(16); doc.setFont('helvetica', 'bold'); doc.text('COLLEGE OF NURSING SCIENCES, GBOKO', 148, 15, { align: 'center' });
+    doc.setFontSize(12); doc.text(`CBT MASTER SCORE SHEET - ${exam.title} (${exam.course_code})`, 148, 22, { align: 'center' });
+    doc.setFontSize(10); doc.setFont('helvetica', 'normal');
+    doc.text(`Lecturer: ${currentUser?.fullName || currentUser?.email} | Session: ${selectedSession} | Total: ${filtered.length}`, 15, 30);
+    let y = 40; doc.setFont('helvetica', 'bold');
+    doc.text('S/N', 10, y); doc.text('Matric No', 20, y); doc.text('Student Name', 55, y); doc.text('Score', 135, y); doc.text('Total', 155, y); doc.text('Grade', 175, y); doc.text('Status', 195, y); doc.text('Date', 220, y);
+    doc.setFont('helvetica', 'normal'); y += 7;
+    filtered.forEach((r: any, i: number) => {
+      if (y > 190) { doc.addPage(); y = 20; }
+      const score = r.score ?? r.total_score ?? 0; const total = r.total_marks ?? r.total ?? 100;
+      const pct = total > 0 ? Math.round((score / total) * 100) : 0;
+      doc.text(`${i + 1}`, 10, y); doc.text(`${r.matric_number || r.matricNo || '-'}`, 20, y);
+      doc.text(`${(r.student_name || r.studentName || r.student_email || '').substring(0, 35)}`, 55, y);
+      doc.text(`${score}`, 135, y); doc.text(`${total}`, 155, y); doc.text(`${getGrade(pct)}`, 175, y);
+      doc.text(`${pct >= 40 ? 'PASS' : 'FAIL'}`, 195, y); doc.text(`${new Date(r.submitted_at || r.created_at || Date.now()).toLocaleDateString()}`, 220, y);
+      y += 6;
+    });
+    doc.save(`CBT_Master_${exam.course_code}_${exam.title}.pdf`);
+  };
+
+  const downloadCbtMasterCSV = () => {
+    const filtered = getFilteredCbtResults();
+    if (filtered.length === 0) { setStatus('No submissions yet'); return; }
+    let csv = 'S/N,Matric No,Student Name,Email,Course,Exam,Score,Total,Percentage,Grade,Status,Submitted At\n';
+    filtered.forEach((r: any, i: number) => {
+      const score = r.score ?? 0; const total = r.total_marks ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0;
+      csv += `${i + 1},"${r.matric_number || r.matricNo || ''}","${r.student_name || r.studentName || ''}","${r.student_email || ''}","${r.course_code || ''}","${r.exam_title || r.examTitle || ''}",${score},${total},${pct}%,${getGrade(pct)},${pct >= 40 ? 'PASS' : 'FAIL'},"${r.submitted_at || ''}"\n`;
+    });
+    const blob = new Blob([csv], { type: 'text/csv' }); const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = `CBT_Master_${selectedCbtExam || 'All'}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const loadStudentsOfferingCourse = async () => {
     if (!selectedCourse) { setStatus('Select course'); return; }
@@ -360,6 +510,8 @@ export const LecturerDashboard: React.FC = () => {
         <button onClick={() => setActiveTab('my_courses')} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'my_courses' ? 'bg-blue-700 text-white' : 'bg-blue-50 border-2 border-blue-300 text-blue-800'}`}>📚 My Courses ({myCourses.length})</button>
         <button onClick={() => setActiveTab('scores')} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'scores' ? 'bg-emerald-700 text-white ring-2 ring-emerald-300' : 'bg-emerald-50 border-2 border-emerald-300 text-emerald-800'}`}>📝 Enter Scores - Only Registered ({scores.length})</button>
         <button onClick={() => setActiveTab('cbt_create')} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'cbt_create' ? 'bg-yellow-500 text-slate-900 ring-2 ring-yellow-300' : 'bg-yellow-50 border-2 border-yellow-400 text-yellow-800'}`}>🎓 Create CBT ({cbtExams.length})</button>
+        <button onClick={() => { setActiveTab('materials'); loadMaterials(); }} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'materials' ? 'bg-purple-700 text-white' : 'bg-purple-50 border-2 border-purple-300 text-purple-800'}`}>📄 Materials ({materials.length})</button>
+        <button onClick={() => { setActiveTab('cbt_results'); loadCbtResults(); }} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'cbt_results' ? 'bg-red-700 text-white' : 'bg-red-50 border-2 border-red-300 text-red-800'}`}>📊 CBT Results ({cbtResults.length})</button>
       </div>
 
       {activeTab === 'my_courses' && (
@@ -409,6 +561,45 @@ export const LecturerDashboard: React.FC = () => {
           </div>
           <div className="space-y-2">{newCbt.questions.map((q: any, idx: number) => (<div key={q.id} className="border-2 rounded-2xl p-3 bg-slate-50"><input value={q.question_text} onChange={e => updateQuestion(idx, 'question_text', e.target.value)} placeholder={`Q${idx + 1} text`} className="w-full p-2 border-2 rounded-xl text-xs font-bold" /><div className="grid grid-cols-2 gap-2 mt-2"><input value={q.option_a} onChange={e => updateQuestion(idx, 'option_a', e.target.value)} placeholder="A" className="p-2 border rounded-xl text-xs" /><input value={q.option_b} onChange={e => updateQuestion(idx, 'option_b', e.target.value)} placeholder="B" className="p-2 border rounded-xl text-xs" /><input value={q.option_c} onChange={e => updateQuestion(idx, 'option_c', e.target.value)} placeholder="C" className="p-2 border rounded-xl text-xs" /><input value={q.option_d} onChange={e => updateQuestion(idx, 'option_d', e.target.value)} placeholder="D" className="p-2 border rounded-xl text-xs" /></div><div className="flex gap-2 mt-2">{['A', 'B', 'C', 'D'].map(o => (<label key={o} className={`px-3 py-1 rounded-full border-2 text-xs font-bold ${q.correct_option === o ? 'bg-emerald-600 text-white' : ''}`}><input type="radio" checked={q.correct_option === o} onChange={() => updateQuestion(idx, 'correct_option', o)} className="hidden" />{o}</label>))}</div></div>))}<button onClick={addQuestion} className="px-3 py-1.5 bg-blue-600 text-white rounded-xl text-xs font-bold">+ Add Question</button></div>
           <div className="grid md:grid-cols-2 gap-3">{cbtExams.filter((e: any) => e.lecturer_email === currentUser?.email).map((ex: any) => (<div key={ex.id} className={`border-2 rounded-2xl p-4 ${ex.is_published ? 'border-emerald-300 bg-emerald-50' : 'border-amber-200 bg-amber-50'}`}><h4 className="font-black text-sm">{ex.title} - {ex.course_code}</h4><p className="text-[11px]">{ex.questions.length} Qs - {ex.duration_minutes} mins</p><div className="flex gap-2 mt-2"><button onClick={() => togglePublish(ex.id)} className={`px-3 py-1.5 rounded-xl text-[11px] font-black ${ex.is_published ? 'bg-amber-600 text-white' : 'bg-emerald-700 text-white'}`}>{ex.is_published ? 'Unpublish' : 'Publish'}</button><button onClick={() => deleteCbt(ex.id)} className="px-3 py-1.5 bg-red-600 text-white rounded-xl text-[11px]">Delete</button></div></div>))}</div>
+        </div>
+      )}
+
+      {activeTab === 'materials' && (
+        <div className="bg-white rounded-3xl border-2 border-purple-300 p-6 space-y-4">
+          <h3 className="font-black">📄 Upload PDF Material for Students to Download</h3>
+          <div className="grid md:grid-cols-4 gap-3 bg-purple-50 p-4 rounded-2xl border-2">
+            <input value={matTitle} onChange={e => setMatTitle(e.target.value)} placeholder="Title e.g. Anatomy Notes Week 1" className="p-2.5 border-2 rounded-xl text-xs font-bold" />
+            <select value={matCourse} onChange={e => setMatCourse(e.target.value)} className="p-2.5 border-2 rounded-xl text-xs font-bold"><option value="">Select Course</option>{myCourses.map((c: any) => (<option key={c.id || getCode(c)} value={getCode(c)}>{getCode(c)} - {getTitle(c)}</option>))}</select>
+            <input id="mat-file-input" type="file" accept=".pdf,application/pdf" onChange={e => setMatFile(e.target.files?.[0] || null)} className="p-2 border-2 rounded-xl text-xs" />
+            <button onClick={uploadMaterial} disabled={uploading} className="px-4 py-2.5 bg-purple-700 text-white rounded-xl font-black text-xs disabled:opacity-50">{uploading ? 'Uploading...' : '📤 UPLOAD PDF'}</button>
+          </div>
+          <p className="text-[11px] text-gray-500">Students will see this in Student Dashboard → Materials → Download. Only PDF allowed. {matFile ? `Selected: ${matFile.name} (${(matFile.size / 1024).toFixed(0)} KB)` : ''}</p>
+          <div className="space-y-2">{materials.map((m: any) => (
+            <div key={m.id} className="flex justify-between items-center border-2 rounded-2xl p-3 bg-slate-50">
+              <div><p className="font-black text-sm">{m.title}</p><p className="text-[11px] text-gray-600">{m.course_code} • {m.file_name} • {m.file_size ? `${(m.file_size / 1024).toFixed(0)} KB` : ''} • {m.created_at ? new Date(m.created_at).toLocaleDateString() : ''}</p></div>
+              <div className="flex gap-2"><a href={m.file_url} target="_blank" rel="noreferrer" download className="px-3 py-1.5 bg-blue-600 text-white rounded-xl text-[11px] font-black">⬇️ View / Download</a><button onClick={() => deleteMaterial(m.id, m.file_name)} className="px-3 py-1.5 bg-red-600 text-white rounded-xl text-[11px]">Delete</button></div>
+            </div>
+          ))}{materials.length === 0 && <p className="text-center text-gray-500 text-sm py-6">No materials uploaded yet.</p>}</div>
+        </div>
+      )}
+
+      {activeTab === 'cbt_results' && (
+        <div className="bg-white rounded-3xl border-2 border-red-300 p-6 space-y-4">
+          <h3 className="font-black">📊 CBT Master Scores - Students Who Submitted</h3>
+          <div className="flex flex-wrap gap-3 items-center bg-slate-50 p-4 rounded-2xl border-2">
+            <select value={selectedCbtExam} onChange={e => setSelectedCbtExam(e.target.value)} className="p-2.5 border-2 rounded-xl text-xs font-bold"><option value="">All My Exams</option>{cbtExams.filter((e: any) => e.lecturer_email === currentUser?.email).map((e: any) => (<option key={e.id} value={e.id}>{e.title} - {e.course_code}</option>))}</select>
+            <button onClick={loadCbtResults} className="px-4 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-black">🔄 REFRESH RESULTS</button>
+            <button onClick={downloadCbtMasterPDF} className="px-4 py-2.5 bg-red-700 text-white rounded-xl text-xs font-black">🖨️ DOWNLOAD MASTER PDF</button>
+            <button onClick={downloadCbtMasterCSV} className="px-4 py-2.5 bg-emerald-700 text-white rounded-xl text-xs font-black">📥 DOWNLOAD EXCEL (CSV)</button>
+          </div>
+          {(() => { const filtered = getFilteredCbtResults(); const passed = filtered.filter((r: any) => { const s = r.score ?? 0; const t = r.total_marks ?? 100; return t > 0 ? (s / t * 100) >= 40 : false; }); return <p className="text-xs font-bold">Total Submitted: <b>{filtered.length}</b> | Passed: <b className="text-emerald-700">{passed.length}</b> | Failed: <b className="text-red-700">{filtered.length - passed.length}</b></p>; })()}
+          <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-slate-900 text-white uppercase text-[10px]"><tr><th className="p-2">S/N</th><th className="p-2 text-left">Matric</th><th className="p-2 text-left">Student</th><th className="p-2">Score</th><th className="p-2">Total</th><th className="p-2">%</th><th className="p-2">Grade</th><th className="p-2">Status</th><th className="p-2">Submitted</th></tr></thead>
+          <tbody>{getFilteredCbtResults().map((r: any, i: number) => {
+            const score = r.score ?? r.total_score ?? 0; const total = r.total_marks ?? r.total ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0;
+            return <tr key={r.id || i} className="border-b"><td className="p-2">{i + 1}</td><td className="p-2 font-mono font-black">{r.matric_number || r.matricNo || '-'}</td><td className="p-2 font-bold">{r.student_name || r.studentName || r.student_email}</td><td className="p-2 text-center font-black">{score}</td><td className="p-2 text-center">{total}</td><td className="p-2 text-center">{pct}%</td><td className="p-2 text-center">{getGrade(pct)}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full font-black text-[10px] ${pct >= 40 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>{pct >= 40 ? 'PASS' : 'FAIL'}</span></td><td className="p-2">{r.submitted_at ? new Date(r.submitted_at).toLocaleString() : '-'}</td></tr>
+          })}</tbody></table>
+          {getFilteredCbtResults().length === 0 && <p className="text-center py-6 text-gray-500">No student has submitted this CBT yet. Once a student clicks Submit, it will appear here automatically.</p>}
+          </div>
         </div>
       )}
     </div>
