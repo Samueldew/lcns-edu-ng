@@ -6,7 +6,6 @@ import {
 } from 'lucide-react';
 import { AdminAdmissionManager } from '../admin/AdminAdmissionManager';
 import { ScoreSheetViewer } from './ScoreSheetViewer';
-import { CourseRegistrationApproval } from './CourseRegistrationApproval';
 import { PrintableResultWithLogo } from '../common/PrintableResultWithLogo';
 import { supabase } from '@/lib/supabase';
 import { ApiService } from '../../services/api';
@@ -64,294 +63,154 @@ export const ExamOfficerDashboard: React.FC = () => {
   const [carryoverSearch, setCarryoverSearch] = useState('');
   const [carryoverFilterCourse, setCarryoverFilterCourse] = useState('ALL');
 
+  // ===== FIXED: COURSE REGISTRATION APPROVAL (Inline - replaces broken CourseRegistrationApproval) =====
+  const [allRegs, setAllRegs] = useState<any[]>([]);
+  const [regFilter, setRegFilter] = useState('PENDING');
+  const [regSearch, setRegSearch] = useState('');
+  const [regLoading, setRegLoading] = useState(false);
+  const normSem = (s:any) => { const v = String(s||'').toLowerCase(); if (v.includes('second') || v.includes('2nd') || v==='2') return 'Second'; return 'First'; };
+  const normCode = (s:any) => String(s||'').toUpperCase().trim();
+  const loadAllRegs = async () => {
+    setRegLoading(true);
+    try {
+      const { data } = await supabase.from('course_registrations').select('*').order('created_at', { ascending: false });
+      if (data && data.length > 0) { setAllRegs(data); setRegLoading(false); return; }
+    } catch {}
+    setAllRegs(JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]'));
+    setRegLoading(false);
+  };
+  useEffect(() => { loadAllRegs(); const h = () => loadAllRegs(); window.addEventListener('lcns_storage_update', h); return () => window.removeEventListener('lcns_storage_update', h); }, []);
+  const approveRegGroup = async (list:any[], statusVal:string) => {
+    if (statusVal==='REJECTED' && !confirm('Reject this registration?')) return;
+    try {
+      for (const r of list) {
+        await supabase.from('course_registrations').update({ status: statusVal, approved_by: displayName, approved_by_role: displayRole, approved_at: new Date().toISOString() }).eq('id', r.id);
+      }
+    } catch (e) { console.log('approve supabase failed, fallback local', e); }
+    // MUST update localStorage too - this is what Lecturer reads for scoresheet
+    const all = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]').map((x:any) => list.find((y:any)=>y.id===x.id) ? { ...x, status: statusVal, approved_by: displayName, approved_by_role: displayRole, approved_at: new Date().toISOString() } : x);
+    // If local was empty, add the approved rows so lecturer sees them even offline
+    const existingIds = new Set(all.map((x:any)=>x.id));
+    const toAdd = list.filter((r:any)=>!existingIds.has(r.id)).map((r:any)=>({ ...r, status: statusVal, approved_by: displayName, approved_by_role: displayRole }));
+    localStorage.setItem('lcns_course_registrations', JSON.stringify([...toAdd, ...all]));
+    setAllRegs((prev:any[]) => prev.map((x:any) => list.find((y:any)=>y.id===x.id) ? { ...x, status: statusVal, approved_by: displayName, approved_by_role: displayRole } : x));
+    window.dispatchEvent(new Event('lcns_storage_update'));
+    alert(statusVal==='APPROVED' ? `✅ APPROVED! Lecturer will now see these students on scoresheet for ${list[0]?.course_code}. Student can now print Approved Form.` : '❌ Rejected.');
+  };
+  const shownRegs = allRegs.filter((r:any) => regFilter==='ALL' || (r.status||'PENDING').toUpperCase()===regFilter).filter((r:any) => {
+    if (!regSearch) return true; const t = regSearch.toLowerCase(); return (r.matric_no||'').toLowerCase().includes(t) || (r.student_name||'').toLowerCase().includes(t) || (r.course_code||'').toLowerCase().includes(t);
+  });
+  const regsByStudent:any = {}; shownRegs.forEach((r:any) => { const k = `${r.matric_no}|${r.session}|${normSem(r.semester)}`; if (!regsByStudent[k]) regsByStudent[k]=[]; regsByStudent[k].push(r); });
+
   const getTitle = (c:any) => c.course_title || c.title || c.name || c.course_name || 'No Title';
   const getCode = (c:any) => c.course_code || c.code || c.course || '';
   const getUnit = (c:any) => c.credit_unit ?? c.unit ?? c.units ?? 3;
   const getLecturer = (c:any) => c.lecturer_name || c.lecturerName || c.lecturer || c.assigned_lecturer || 'Not Assigned Yet';
-
   const getUnitForResult = (r:any) => {
     if (r.credit_unit ?? r.unit ?? r.units) return Number(r.credit_unit ?? r.unit ?? r.units);
     const codeToFind = (r.courseCode || r.course_code || r.code || '').toString().toUpperCase().trim();
     const found = courses.find((c:any) => getCode(c).toString().toUpperCase().trim() === codeToFind);
     return found ? Number(getUnit(found)) : 3;
   };
-
   const gpaByMatric = useMemo(() => {
-    const map: Record<string, any> = {};
-    const grouped: Record<string, any[]> = {};
-    examSubmissions.forEach((r:any) => {
-      const matric = r.matricNo || r.matric_no || 'UNKNOWN';
-      if (!grouped[matric]) grouped[matric] = [];
-      grouped[matric].push({ ...r, credit_unit: getUnitForResult(r) });
-    });
+    const map: Record<string, any> = {}; const grouped: Record<string, any[]> = {};
+    examSubmissions.forEach((r:any) => { const matric = r.matricNo || r.matric_no || 'UNKNOWN'; if (!grouped[matric]) grouped[matric] = []; grouped[matric].push({ ...r, credit_unit: getUnitForResult(r) }); });
     Object.keys(grouped).forEach(matric => { map[matric] = calculateGPA(grouped[matric]); });
     return map;
   }, [examSubmissions, courses]);
-
   const uniqueMatrics = useMemo(() => Object.keys(gpaByMatric).sort(), [gpaByMatric]);
 
-  // ===== LOAD FROM LECTURER: status = LECTURER_SUBMITTED =====
   const loadFromLecturer = async () => {
     setWorkflowLoading(true);
     try {
       const { data, error } = await supabase.from('student_results_workflow').select('*').eq('status', 'LECTURER_SUBMITTED').order('course_code').order('matric_no');
-      if (error) throw error;
-      setWorkflowRows(data || []);
-      if (data && data.length > 0 && !selectedWorkflowCourse) {
-        const first = data[0];
-        setSelectedWorkflowCourse(`${first.course_code}|${first.level}|${first.session}|${first.semester}`);
-      }
+      if (error) throw error; setWorkflowRows(data || []);
+      if (data && data.length > 0 && !selectedWorkflowCourse) { const first = data[0]; setSelectedWorkflowCourse(`${first.course_code}|${first.level}|${first.session}|${first.semester}`); }
     } catch(e:any){ console.log('Load from lecturer failed', e); setWorkflowStatus('❌ Failed to load from Lecturer: ' + e.message); }
     setWorkflowLoading(false);
   };
-
-  // ===== CARRYOVER: OLD F HISTORY - NEVER DELETE OLD F =====
   const loadCarryoverHistory = async () => {
     try {
-      // Get ALL results to find who failed before - old F stays forever
       const { data, error } = await supabase.from('student_results_workflow').select('*').order('session', { ascending: true });
-      if (error) throw error;
-      const all = data || [];
-      // Map for quick badge: matric|course -> old F sessions
+      if (error) throw error; const all = data || [];
       const map: Record<string, any> = {};
-      all.forEach((r:any)=>{
-        if (r.grade !== 'F') return;
-        const key = `${r.matric_no}|${r.course_code}`;
-        if(!map[key]) map[key] = { count: 0, sessions: [] };
-        map[key].count += 1;
-        if(!map[key].sessions.includes(r.session)) map[key].sessions.push(r.session);
-      });
+      all.forEach((r:any)=>{ if (r.grade !== 'F') return; const key = `${r.matric_no}|${r.course_code}`; if(!map[key]) map[key] = { count: 0, sessions: [] }; map[key].count += 1; if(!map[key].sessions.includes(r.session)) map[key].sessions.push(r.session); });
       setCarryoverMap(map);
-      // Build carryover list: latest attempt per matric+course is F = still carryover
       const latest: Record<string, any> = {};
-      all.forEach((r:any)=>{
-        const k = `${r.matric_no}|${r.course_code}`;
-        if(!latest[k] || r.session >= latest[k].session) latest[k] = r;
-      });
-      const stillCarry = Object.values(latest).filter((r:any)=> r.grade === 'F').map((r:any)=>{
-        const key = `${r.matric_no}|${r.course_code}`;
-        const hist = map[key];
-        return { ...r, attempt: (hist?.count || 1), failedSessions: hist?.sessions || [r.session], isCarryover: true };
-      });
+      all.forEach((r:any)=>{ const k = `${r.matric_no}|${r.course_code}`; if(!latest[k] || r.session >= latest[k].session) latest[k] = r; });
+      const stillCarry = Object.values(latest).filter((r:any)=> r.grade === 'F').map((r:any)=>{ const key = `${r.matric_no}|${r.course_code}`; const hist = map[key]; return { ...r, attempt: (hist?.count || 1), failedSessions: hist?.sessions || [r.session], isCarryover: true }; });
       setCarryoverList(stillCarry);
     } catch(e){ console.log('Carryover load failed', e); }
   };
-
   const getCarryoverInfo = (matric_no:string, course_code:string, currentSession:string) => {
-    const key = `${matric_no}|${course_code}`;
-    const info = carryoverMap[key];
-    if(!info) return null;
-    const oldSessions = info.sessions.filter((s:string)=> s !== currentSession);
-    if(oldSessions.length === 0) return null;
+    const key = `${matric_no}|${course_code}`; const info = carryoverMap[key]; if(!info) return null;
+    const oldSessions = info.sessions.filter((s:string)=> s !== currentSession); if(oldSessions.length === 0) return null;
     return { attempt: oldSessions.length + 1, failedSessions: oldSessions };
   };
-
-  // Group by course for the list on left
   const workflowGroups = useMemo(() => {
     const map: any = {};
-    workflowRows.forEach((r:any)=>{
-      const key = `${r.course_code}|${r.level}|${r.session}|${r.semester}`;
-      if(!map[key]) map[key] = { key, course_code: r.course_code, course_title: r.course_title, level: r.level, session: r.session, semester: r.semester, count: 0, pass: 0, fail: 0, carry: 0 };
-      map[key].count += 1;
-      const total = Number(r.total_score ?? 0);
-      if (total >= 40) map[key].pass += 1; else map[key].fail += 1;
-      if (getCarryoverInfo(r.matric_no, r.course_code, r.session)) map[key].carry += 1;
-    });
+    workflowRows.forEach((r:any)=>{ const key = `${r.course_code}|${r.level}|${r.session}|${r.semester}`; if(!map[key]) map[key] = { key, course_code: r.course_code, course_title: r.course_title, level: r.level, session: r.session, semester: r.semester, count: 0, pass: 0, fail: 0, carry: 0 }; map[key].count += 1; const total = Number(r.total_score ?? 0); if (total >= 40) map[key].pass += 1; else map[key].fail += 1; if (getCarryoverInfo(r.matric_no, r.course_code, r.session)) map[key].carry += 1; });
     return Object.values(map);
   }, [workflowRows, carryoverMap]);
-
   const workflowDetailRows = useMemo(() => {
     if(!selectedWorkflowCourse) return [];
-    return workflowRows.filter((r:any)=> `${r.course_code}|${r.level}|${r.session}|${r.semester}` === selectedWorkflowCourse).filter((r:any)=>{
-      if(!workflowSearch) return true;
-      const t = workflowSearch.toLowerCase();
-      return (r.matric_no||'').toLowerCase().includes(t) || (r.full_name||'').toLowerCase().includes(t);
-    });
+    return workflowRows.filter((r:any)=> `${r.course_code}|${r.level}|${r.session}|${r.semester}` === selectedWorkflowCourse).filter((r:any)=>{ if(!workflowSearch) return true; const t = workflowSearch.toLowerCase(); return (r.matric_no||'').toLowerCase().includes(t) || (r.full_name||'').toLowerCase().includes(t); });
   }, [workflowRows, selectedWorkflowCourse, workflowSearch]);
-
-  const filteredCarryovers = useMemo(()=>{
-    return carryoverList.filter((r:any)=>{
-      if(carryoverFilterCourse !== 'ALL' && r.course_code !== carryoverFilterCourse) return false;
-      if(!carryoverSearch) return true;
-      const t = carryoverSearch.toLowerCase();
-      return (r.matric_no||'').toLowerCase().includes(t) || (r.full_name||'').toLowerCase().includes(t) || (r.course_code||'').toLowerCase().includes(t);
-    });
-  }, [carryoverList, carryoverSearch, carryoverFilterCourse]);
-
-  const carryoverCourses = useMemo(()=>{
-    const s = new Set(carryoverList.map((r:any)=> r.course_code));
-    return Array.from(s).sort();
-  }, [carryoverList]);
-
-  // ===== EXAM OFFICER APPROVE ONE COURSE -> EXAM_OFFICER_APPROVED -> HOD =====
+  const filteredCarryovers = useMemo(()=>{ return carryoverList.filter((r:any)=>{ if(carryoverFilterCourse !== 'ALL' && r.course_code !== carryoverFilterCourse) return false; if(!carryoverSearch) return true; const t = carryoverSearch.toLowerCase(); return (r.matric_no||'').toLowerCase().includes(t) || (r.full_name||'').toLowerCase().includes(t) || (r.course_code||'').toLowerCase().includes(t); }); }, [carryoverList, carryoverSearch, carryoverFilterCourse]);
+  const carryoverCourses = useMemo(()=>{ const s = new Set(carryoverList.map((r:any)=> r.course_code)); return Array.from(s).sort(); }, [carryoverList]);
   const approveWorkflowCourse = async () => {
-    if(!selectedWorkflowCourse) return;
-    const [course_code, levelV, sessionV, semesterV] = selectedWorkflowCourse.split('|');
+    if(!selectedWorkflowCourse) return; const [course_code, levelV, sessionV, semesterV] = selectedWorkflowCourse.split('|');
     if(!confirm(`Approve ALL ${workflowDetailRows.length} students for ${course_code} and send to HOD?`)) return;
-    try {
-      const { error } = await supabase.from('student_results_workflow').update({ status: 'EXAM_OFFICER_APPROVED' }).eq('course_code', course_code).eq('level', levelV).eq('session', sessionV).eq('semester', semesterV).eq('status', 'LECTURER_SUBMITTED');
-      if(error) throw error;
-      setWorkflowStatus(`✅ APPROVED ${course_code} - Sent to HOD!`);
-      StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_APPROVE',`Exam Officer ${displayName} approved ${course_code} ${levelV} ${sessionV} to HOD`);
-      await loadFromLecturer();
-      await loadCarryoverHistory();
-      setSelectedWorkflowCourse('');
-      setTimeout(()=>setWorkflowStatus(null), 5000);
-      window.dispatchEvent(new Event('lcns_storage_update'));
-    } catch(e:any){ setWorkflowStatus('❌ Approve failed: ' + e.message); }
+    try { const { error } = await supabase.from('student_results_workflow').update({ status: 'EXAM_OFFICER_APPROVED' }).eq('course_code', course_code).eq('level', levelV).eq('session', sessionV).eq('semester', semesterV).eq('status', 'LECTURER_SUBMITTED'); if(error) throw error; setWorkflowStatus(`✅ APPROVED ${course_code} - Sent to HOD!`); StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_APPROVE',`Exam Officer ${displayName} approved ${course_code} ${levelV} ${sessionV} to HOD`); await loadFromLecturer(); await loadCarryoverHistory(); setSelectedWorkflowCourse(''); setTimeout(()=>setWorkflowStatus(null), 5000); window.dispatchEvent(new Event('lcns_storage_update')); } catch(e:any){ setWorkflowStatus('❌ Approve failed: ' + e.message); }
   };
-
-  // ===== EXAM OFFICER APPROVE ALL PENDING =====
   const approveAllWorkflow = async () => {
-    if(workflowRows.length===0) return;
-    if(!confirm(`Approve ALL ${workflowRows.length} results from Lecturer and send to HOD?`)) return;
-    try {
-      const { error } = await supabase.from('student_results_workflow').update({ status: 'EXAM_OFFICER_APPROVED' }).eq('status', 'LECTURER_SUBMITTED');
-      if(error) throw error;
-      setWorkflowStatus(`✅ APPROVED ALL ${workflowRows.length} results - Sent to HOD!`);
-      await loadFromLecturer();
-      await loadCarryoverHistory();
-      setTimeout(()=>setWorkflowStatus(null), 5000);
-      window.dispatchEvent(new Event('lcns_storage_update'));
-    } catch(e:any){ setWorkflowStatus('❌ Approve all failed: ' + e.message); }
+    if(workflowRows.length===0) return; if(!confirm(`Approve ALL ${workflowRows.length} results from Lecturer and send to HOD?`)) return;
+    try { const { error } = await supabase.from('student_results_workflow').update({ status: 'EXAM_OFFICER_APPROVED' }).eq('status', 'LECTURER_SUBMITTED'); if(error) throw error; setWorkflowStatus(`✅ APPROVED ALL ${workflowRows.length} results - Sent to HOD!`); await loadFromLecturer(); await loadCarryoverHistory(); setTimeout(()=>setWorkflowStatus(null), 5000); window.dispatchEvent(new Event('lcns_storage_update')); } catch(e:any){ setWorkflowStatus('❌ Approve all failed: ' + e.message); }
   };
-
-  // ===== EXAM OFFICER REJECT ONE COURSE -> BACK TO LECTURER =====
   const rejectWorkflowCourse = async () => {
-    if(!selectedWorkflowCourse) return;
-    const reason = prompt('Enter reason to return to Lecturer (e.g. CA missing for 3 students):');
-    if(!reason) return;
-    const [course_code, levelV, sessionV, semesterV] = selectedWorkflowCourse.split('|');
-    try {
-      const { error } = await supabase.from('student_results_workflow').update({ status: 'REJECTED_BY_EXAM_OFFICER' }).eq('course_code', course_code).eq('level', levelV).eq('session', sessionV).eq('semester', semesterV).eq('status', 'LECTURER_SUBMITTED');
-      if(error) throw error;
-      localStorage.setItem('lcns_exam_return_reason', reason);
-      setWorkflowStatus(`↩️ Returned ${course_code} to Lecturer. Reason: ${reason}`);
-      StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_RETURN_TO_LECTURER',`Exam Officer returned ${course_code}: ${reason}`);
-      await loadFromLecturer();
-      setSelectedWorkflowCourse('');
-      setTimeout(()=>setWorkflowStatus(null), 5000);
-      window.dispatchEvent(new Event('lcns_storage_update'));
-    } catch(e:any){ setWorkflowStatus('❌ Reject failed: ' + e.message); }
+    if(!selectedWorkflowCourse) return; const reason = prompt('Enter reason to return to Lecturer (e.g. CA missing for 3 students):'); if(!reason) return; const [course_code, levelV, sessionV, semesterV] = selectedWorkflowCourse.split('|');
+    try { const { error } = await supabase.from('student_results_workflow').update({ status: 'REJECTED_BY_EXAM_OFFICER' }).eq('course_code', course_code).eq('level', levelV).eq('session', sessionV).eq('semester', semesterV).eq('status', 'LECTURER_SUBMITTED'); if(error) throw error; localStorage.setItem('lcns_exam_return_reason', reason); setWorkflowStatus(`↩️ Returned ${course_code} to Lecturer. Reason: ${reason}`); StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_RETURN_TO_LECTURER',`Exam Officer returned ${course_code}: ${reason}`); await loadFromLecturer(); setSelectedWorkflowCourse(''); setTimeout(()=>setWorkflowStatus(null), 5000); window.dispatchEvent(new Event('lcns_storage_update')); } catch(e:any){ setWorkflowStatus('❌ Reject failed: ' + e.message); }
   };
-
-  // ===== EXAM OFFICER REJECT ONE STUDENT =====
   const rejectOneStudent = async (row:any) => {
-    const reason = prompt(`Reject ${row.matric_no} - ${row.full_name}? Enter reason:`);
-    if(!reason) return;
-    try {
-      const { error } = await supabase.from('student_results_workflow').update({ status: 'REJECTED_BY_EXAM_OFFICER' }).eq('id', row.id);
-      if(error) throw error;
-      setWorkflowStatus(`↩️ ${row.matric_no} returned to Lecturer: ${reason}`);
-      await loadFromLecturer();
-    } catch(e:any){ setWorkflowStatus('❌ Reject failed: ' + e.message); }
+    const reason = prompt(`Reject ${row.matric_no} - ${row.full_name}? Enter reason:`); if(!reason) return;
+    try { const { error } = await supabase.from('student_results_workflow').update({ status: 'REJECTED_BY_EXAM_OFFICER' }).eq('id', row.id); if(error) throw error; setWorkflowStatus(`↩️ ${row.matric_no} returned to Lecturer: ${reason}`); await loadFromLecturer(); } catch(e:any){ setWorkflowStatus('❌ Reject failed: ' + e.message); }
   };
-
   const loadVetData = async () => {
     try {
-      const { data } = await supabase.from('student_gpa_view').select('*');
-      if(data) setSupabaseGpa(data);
-      const { data: scores } = await supabase.from('student_results_workflow').select('*').order('matric_no');
-      if(scores && scores.length > 0) setExamSubmissions(scores);
+      const { data } = await supabase.from('student_gpa_view').select('*'); if(data) setSupabaseGpa(data);
+      const { data: scores } = await supabase.from('student_results_workflow').select('*').order('matric_no'); if(scores && scores.length > 0) setExamSubmissions(scores);
       const { data: allUsers } = await supabase.from('users').select('*').order('created_at', { ascending: false });
-      if(allUsers && allUsers.length>0){
-        const formatted = allUsers.map((u:any)=>({ id: u.id, email: u.email, fullName: u.full_name||u.fullName, role: u.role, department: u.department, status: u.status||'ACTIVE', phone: u.phone, matricNumber: u.matric_no||u.matric_no, matric_no: u.matric_no||'', staffId: u.staff_id||'', level: u.level||'', createdAt: u.created_at, sex: u.sex||u.gender||'', stateOfOrigin: u.state_of_origin||'' }));
-        setUsers(formatted);
-        localStorage.setItem('lcns_users', JSON.stringify(formatted));
-      }
-      try {
-        const supCourses = await ApiService.getAllCourses();
-        const supAssignments = await ApiService.getAllAssignments();
-        const map: any = {};
-        (supAssignments || []).forEach((a:any)=>{ map[a.course_id] = a.lecturer_name; });
-        if (supCourses && supCourses.length > 0) {
-          const withLecturer = supCourses.map((c:any)=> ({ ...c, course_title: c.course_title || c.title, title: c.course_title || c.title, course_code: c.course_code || c.code, code: c.course_code || c.code, credit_unit: c.credit_unit ?? c.unit ?? 3, units: c.credit_unit ?? c.unit ?? 3, lecturer_name: map[c.id] || c.lecturer_name || 'Not Assigned Yet', lecturerName: map[c.id] || c.lecturer_name || 'Not Assigned Yet' }));
-          setCourses(withLecturer as any);
-          localStorage.setItem('lcns_courses', JSON.stringify(withLecturer));
-        }
-      } catch(e){ console.log('Exam Officer courses fallback', e); }
+      if(allUsers && allUsers.length>0){ const formatted = allUsers.map((u:any)=>({ id: u.id, email: u.email, fullName: u.full_name||u.fullName, role: u.role, department: u.department, status: u.status||'ACTIVE', phone: u.phone, matricNumber: u.matric_no||u.matric_no, matric_no: u.matric_no||'', staffId: u.staff_id||'', level: u.level||'', createdAt: u.created_at, sex: u.sex||u.gender||'', stateOfOrigin: u.state_of_origin||'' })); setUsers(formatted); localStorage.setItem('lcns_users', JSON.stringify(formatted)); }
+      try { const supCourses = await ApiService.getAllCourses(); const supAssignments = await ApiService.getAllAssignments(); const map: any = {}; (supAssignments || []).forEach((a:any)=>{ map[a.course_id] = a.lecturer_name; }); if (supCourses && supCourses.length > 0) { const withLecturer = supCourses.map((c:any)=> ({ ...c, course_title: c.course_title || c.title, title: c.course_title || c.title, course_code: c.course_code || c.code, code: c.course_code || c.code, credit_unit: c.credit_unit ?? c.unit ?? 3, units: c.credit_unit ?? c.unit ?? 3, lecturer_name: map[c.id] || c.lecturer_name || 'Not Assigned Yet', lecturerName: map[c.id] || c.lecturer_name || 'Not Assigned Yet' })); setCourses(withLecturer as any); localStorage.setItem('lcns_courses', JSON.stringify(withLecturer)); } } catch(e){ console.log('Exam Officer courses fallback', e); }
     } catch {}
   };
   useEffect(() => { loadVetData(); loadFromLecturer(); loadCarryoverHistory(); }, []);
-
   const handleManualCorrection = (id: string) => {
     const updated = examSubmissions.map((r:any) => r.id === id || r.scoreId === id ? {...r, score: editScore, totalScore: editScore, total_score: editScore} : r);
-    localStorage.setItem('lcns_results', JSON.stringify(updated));
-    localStorage.setItem('lcns_exam_officer_submitted', JSON.stringify(updated));
-    setExamSubmissions(updated);
-    setComputationResults(updated);
-    setEditingId(null);
-    StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_MANUAL_CORRECTION',`Exam Officer ${displayName} corrected score ${id} to ${editScore}`);
-    alert(`✅ Score corrected to ${editScore} and saved!`);
+    localStorage.setItem('lcns_results', JSON.stringify(updated)); localStorage.setItem('lcns_exam_officer_submitted', JSON.stringify(updated)); setExamSubmissions(updated); setComputationResults(updated); setEditingId(null); StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_MANUAL_CORRECTION',`Exam Officer ${displayName} corrected score ${id} to ${editScore}`); alert(`✅ Score corrected to ${editScore} and saved!`);
   };
-
   const handleForwardToRegistrar = () => {
     if(examSubmissions.length === 0) { alert('No results to forward'); return; }
-    localStorage.setItem('lcns_exam_forwarded_to_hod', 'true');
-    localStorage.setItem('lcns_exam_forwarded_date', new Date().toISOString());
-    localStorage.setItem('lcns_exam_vet_status', 'FORWARDED_TO_HOD');
-    localStorage.setItem('lcns_results_exam_vetted', JSON.stringify(examSubmissions));
-    localStorage.setItem('lcns_results_hod_inbox', JSON.stringify(examSubmissions));
-    localStorage.setItem('lcns_exam_officer_submitted', JSON.stringify(examSubmissions));
-    setVetStatus('FORWARDED_TO_HOD');
-    StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_FORWARD_TO_HOD',`Exam Officer ${displayName} vetted and forwarded ${examSubmissions.length} results to HOD`);
-    alert(`✅ Exam Officer Vetted OK! Forwarded ${examSubmissions.length} results to HOD.`);
-    window.dispatchEvent(new Event('lcns_storage_update'));
+    localStorage.setItem('lcns_exam_forwarded_to_hod', 'true'); localStorage.setItem('lcns_exam_forwarded_date', new Date().toISOString()); localStorage.setItem('lcns_exam_vet_status', 'FORWARDED_TO_HOD'); localStorage.setItem('lcns_results_exam_vetted', JSON.stringify(examSubmissions)); localStorage.setItem('lcns_results_hod_inbox', JSON.stringify(examSubmissions)); localStorage.setItem('lcns_exam_officer_submitted', JSON.stringify(examSubmissions)); setVetStatus('FORWARDED_TO_HOD'); StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_FORWARD_TO_HOD',`Exam Officer ${displayName} vetted and forwarded ${examSubmissions.length} results to HOD`); alert(`✅ Exam Officer Vetted OK! Forwarded ${examSubmissions.length} results to HOD.`); window.dispatchEvent(new Event('lcns_storage_update'));
   };
-
   const handleReturnToExamOfficer = () => {
-    const reason = prompt('Enter reason to return to Lecturer:');
-    if(!reason) return;
-    localStorage.setItem('lcns_exam_vet_status', 'RETURNED_TO_LECTURER');
-    localStorage.setItem('lcns_exam_return_reason', reason);
-    localStorage.setItem('lcns_exam_return_date', new Date().toISOString());
-    localStorage.setItem('lcns_results_returned_to_lecturer', JSON.stringify({reason, date: new Date().toISOString(), by: displayName}));
-    setVetStatus('RETURNED_TO_LECTURER');
-    StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_RETURN_TO_LECTURER',`Exam Officer ${displayName} returned result to Lecturer: ${reason}`);
-    alert(`↩️ Returned to Lecturer. Reason: ${reason}`);
+    const reason = prompt('Enter reason to return to Lecturer:'); if(!reason) return; localStorage.setItem('lcns_exam_vet_status', 'RETURNED_TO_LECTURER'); localStorage.setItem('lcns_exam_return_reason', reason); localStorage.setItem('lcns_exam_return_date', new Date().toISOString()); localStorage.setItem('lcns_results_returned_to_lecturer', JSON.stringify({reason, date: new Date().toISOString(), by: displayName})); setVetStatus('RETURNED_TO_LECTURER'); StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_RETURN_TO_LECTURER',`Exam Officer ${displayName} returned result to Lecturer: ${reason}`); alert(`↩️ Returned to Lecturer. Reason: ${reason}`);
   };
-
   const downloadMasterPDF = () => {
-    const rows = examSubmissions.map((r:any)=>{
-      const score = Number(r.score ?? r.total_score ?? 0);
-      const unit = getUnitForResult(r);
-      const { grade, point } = getGradePoint(score);
-      const qp = (point * unit).toFixed(1);
-      return `<tr><td>${r.matricNo||r.matric_no}</td><td>${r.fullName||''}</td><td>${r.courseCode||r.course_code}</td><td>${unit}</td><td><b>${score}</b></td><td>${grade}</td><td>${point.toFixed(1)}</td><td>${qp}</td><td>${gpaByMatric[r.matricNo||r.matric_no]?.gpa ?? '-'}</td></tr>`;
-    }).join('');
+    const rows = examSubmissions.map((r:any)=>{ const score = Number(r.score ?? r.total_score ?? 0); const unit = getUnitForResult(r); const { grade, point } = getGradePoint(score); const qp = (point * unit).toFixed(1); return `<tr><td>${r.matricNo||r.matric_no}</td><td>${r.fullName||''}</td><td>${r.courseCode||r.course_code}</td><td>${unit}</td><td><b>${score}</b></td><td>${grade}</td><td>${point.toFixed(1)}</td><td>${qp}</td><td>${gpaByMatric[r.matricNo||r.matric_no]?.gpa ?? '-'}</td></tr>`; }).join('');
     const html = `<html><head><style>body{font-family:Arial; font-size:10px;} table{width:100%; border-collapse:collapse;} th,td{border:1px solid #000; padding:4px; text-align:center;} th{background:#0a4d2e; color:#fff;} .header{text-align:center; border-bottom:3px solid #000;}</style></head><body><div class="header"><h2>LABE COLLEGE - EXAM OFFICER VETTED - ${levelFilter}</h2><p>Exam Officer: ${displayName} | Status: ${vetStatus} | Grading: NBTE 4.0 Scale (A=4.0, AB=3.5, B=3.0, BC=2.5, C=2.0, CD=1.5, D=1.0, F=0)</p></div><table><tr><th>Matric</th><th>Name</th><th>Course</th><th>Unit</th><th>Total</th><th>Grade</th><th>Point</th><th>QP</th><th>CGPA</th></tr>${rows}</table></body></html>`;
     const win = window.open('', '_blank'); if(win){ win.document.write(html); win.document.close(); win.focus(); setTimeout(()=>win.print(), 500); }
   };
-
   const downloadMasterExcel = () => {
     let csv = 'Matric,Name,Course,Unit,Total,Grade,GradePoint,QualityPoint,CGPA\n';
-    examSubmissions.forEach((r:any)=>{
-      const score = Number(r.score ?? r.total_score ?? 0);
-      const unit = getUnitForResult(r);
-      const { grade, point } = getGradePoint(score);
-      const qp = point * unit;
-      const cgpa = gpaByMatric[r.matricNo||r.matric_no]?.gpa ?? '';
-      csv += `"${r.matricNo||r.matric_no}","${r.fullName||''}","${r.courseCode||r.course_code}","${unit}","${score}","${grade}","${point}","${qp}","${cgpa}"\n`;
-    });
+    examSubmissions.forEach((r:any)=>{ const score = Number(r.score ?? r.total_score ?? 0); const unit = getUnitForResult(r); const { grade, point } = getGradePoint(score); const qp = point * unit; const cgpa = gpaByMatric[r.matricNo||r.matric_no]?.gpa ?? ''; csv += `"${r.matricNo||r.matric_no}","${r.fullName||''}","${r.courseCode||r.course_code}","${unit}","${score}","${grade}","${point}","${qp}","${cgpa}"\n`; });
     const blob = new Blob([csv], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `ExamOfficer_Master_${new Date().toISOString().slice(0,10)}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a);
   };
-
-  const filteredVet = examSubmissions.filter((r:any)=>{
-    if(selectedMatricForGPA !== 'ALL' && (r.matricNo||r.matric_no) !== selectedMatricForGPA) return false;
-    if(!searchVet) return true;
-    const term = searchVet.toLowerCase();
-    return (r.matricNo||r.matric_no||'').toLowerCase().includes(term) || (r.fullName||'').toLowerCase().includes(term) || (r.courseCode||r.course_code||'').toLowerCase().includes(term);
-  });
+  const filteredVet = examSubmissions.filter((r:any)=>{ if(selectedMatricForGPA !== 'ALL' && (r.matricNo||r.matric_no) !== selectedMatricForGPA) return false; if(!searchVet) return true; const term = searchVet.toLowerCase(); return (r.matricNo||r.matric_no||'').toLowerCase().includes(term) || (r.fullName||'').toLowerCase().includes(term) || (r.courseCode||r.course_code||'').toLowerCase().includes(term); });
   const filteredStudents = students.filter((s: any) => { if (levelFilter !== 'ALL' && s.level !== levelFilter) return false; if (!searchBiodata) return true; return `${s.fullName} ${s.matricNo}`.toLowerCase().includes(searchBiodata.toLowerCase()); });
   const filteredIndividual = students.filter((s: any) => { if (!searchIndividual) return true; const term = searchIndividual.toLowerCase().trim(); return s.fullName.toLowerCase().includes(term) || s.matricNo.toLowerCase().includes(term); });
   const handleCreateCourse = (e: React.FormEvent) => { e.preventDefault(); if (!code || !title) return; const newCourse: Course = { id: 'crs-' + Date.now(), code: code.toUpperCase(), title, units, level, semester, department: 'Nursing Sciences', lecturerName, }; const updated = [...courses, newCourse]; StorageService.saveCourses(updated); setCourses(updated); StorageService.logAction(displayEmail, displayRole,'ADD_COURSE',`Allocated course ${code}: ${title} to ${lecturerName}`); setCode(''); setTitle(''); setShowAddCourse(false); };
-  
-  const filteredUsers = users.filter((u:any)=> u.role==='STUDENT').filter((u:any)=>{
-    if(!userSearch) return true;
-    const t=userSearch.toLowerCase();
-    return (u.fullName||'').toLowerCase().includes(t) || (u.matricNumber||u.matric_no||'').toLowerCase().includes(t) || (u.phone||'').toLowerCase().includes(t) || (u.sex||'').toLowerCase().includes(t);
-  });
-
+  const filteredUsers = users.filter((u:any)=> u.role==='STUDENT').filter((u:any)=>{ if(!userSearch) return true; const t=userSearch.toLowerCase(); return (u.fullName||'').toLowerCase().includes(t) || (u.matricNumber||u.matric_no||'').toLowerCase().includes(t) || (u.phone||'').toLowerCase().includes(t) || (u.sex||'').toLowerCase().includes(t); });
   const currentGPA = selectedMatricForGPA === 'ALL' ? null : gpaByMatric[selectedMatricForGPA];
 
   return (
@@ -373,13 +232,40 @@ export const ExamOfficerDashboard: React.FC = () => {
         <button onClick={() => { loadCarryoverHistory(); setActiveTab('carryover'); }} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='carryover'?'bg-red-700 text-white shadow ring-2 ring-red-300':'bg-red-50 border-2 border-red-400 text-red-800'}`}><span>🔴 Carryovers</span><span className="px-2 py-0.5 rounded-full text-[10px] bg-red-600 text-white">{carryoverList.length}</span></button>
         <button onClick={() => setActiveTab('users')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='users'?'bg-slate-900 text-white shadow ring-2 ring-amber-300':'bg-slate-50 border-2 border-amber-400 text-slate-800'}`}><Users className="w-4 h-4"/><span>👤 Students - {filteredUsers.length}</span></button>
         <button onClick={() => setActiveTab('vet_result')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='vet_result'?'bg-orange-600 text-white shadow ring-2 ring-orange-300':'bg-orange-50 border-2 border-orange-400 text-orange-900'}`}><CheckCircle2 className="w-4 h-4"/><span>🔍 EXAM OFFICER VET RESULT</span><span className="px-2 py-0.5 rounded-full text-[10px] bg-red-600 text-white">{examSubmissions.length}</span></button>
-        <button onClick={() => setActiveTab('course_reg')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='course_reg'?'bg-blue-700 text-white shadow ring-2 ring-blue-300':'bg-blue-50 border-2 border-blue-400 text-blue-800'}`}><BookOpen className="w-4 h-4"/><span>📚 Course Registration — First Approval</span></button>
+        <button onClick={() => { loadAllRegs(); setActiveTab('course_reg'); }} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='course_reg'?'bg-blue-700 text-white shadow ring-2 ring-blue-300':'bg-blue-50 border-2 border-blue-400 text-blue-800'}`}><BookOpen className="w-4 h-4"/><span>📚 Course Registration — First Approval ({allRegs.filter((r:any)=>(r.status||'PENDING')==='PENDING').length})</span></button>
         <button onClick={() => setActiveTab('scoresheets')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='scoresheets'?'bg-emerald-700 text-white shadow ring-2 ring-emerald-300':'bg-emerald-50 border-2 border-emerald-400 text-emerald-800'}`}><Download className="w-4 h-4"/><span>📄 Score Sheets</span></button>
         <button onClick={() => setActiveTab('biodata')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold ${activeTab==='biodata'?'bg-[#0a4d2e] text-white':'text-slate-600 hover:bg-slate-100'}`}><Users className="w-4 h-4"/><span>👨‍🎓 Biodata</span></button>
         <button onClick={() => setActiveTab('courses')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold ${activeTab==='courses'?'bg-[#0a4d2e] text-white':'text-slate-600 hover:bg-slate-100'}`}><BookOpen className="w-4 h-4"/><span>Courses - {courses.length}</span></button>
         <button onClick={() => setActiveTab('admissions_all')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold ${activeTab==='admissions_all'?'bg-purple-700 text-white':'bg-purple-50 border border-purple-300 text-purple-800'}`}><GraduationCap className="w-4 h-4"/><span>🎓 Applicants</span></button>
         <button onClick={() => setActiveTab('individual_result')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='individual_result'?'bg-slate-900 text-white shadow ring-2 ring-amber-400':'bg-amber-50 border-2 border-amber-400 text-amber-900'}`}><Printer className="w-4 h-4"/><span>🖨️ Print Result</span></button>
       </div>
+
+      {/* ===== FIXED COURSE REGISTRATION TAB ===== */}
+      {activeTab==='course_reg' && (
+        <div className="bg-white rounded-3xl border-2 border-blue-400 p-6 space-y-4">
+          <div className="bg-blue-50 border-2 border-blue-300 p-4 rounded-xl">
+            <h2 className="text-lg font-black text-blue-900">📚 Course Registration — First Approval (Exam Officer)</h2>
+            <p className="text-xs font-bold mt-1">Flow: Student Registers → Exam Officer APPROVES HERE → HOD sees it → Lecturer Scoresheet shows student → Student Prints Approved Form</p>
+            <p className="text-xs mt-1">Total: <b>{allRegs.length}</b> | Pending: <b>{allRegs.filter((r:any)=>(r.status||'PENDING')==='PENDING').length}</b> | Approved: <b>{allRegs.filter((r:any)=>r.status==='APPROVED').length}</b></p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={loadAllRegs} className="px-4 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-black">🔄 Refresh Registrations</button>
+            {['PENDING','APPROVED','REJECTED','ALL'].map(f => (<button key={f} onClick={()=>setRegFilter(f)} className={`px-3 py-2 rounded-full text-xs font-black ${regFilter===f?'bg-blue-700 text-white':'bg-slate-100'}`}>{f} ({allRegs.filter((r:any)=> f==='ALL' || (r.status||'PENDING')===f).length})</button>))}
+            <div className="flex items-center gap-2 bg-slate-50 border rounded-xl px-3 flex-1 min-w-[200px]"><Search className="w-4 h-4"/><input value={regSearch} onChange={e=>setRegSearch(e.target.value)} placeholder="Search Matric / Name / Course" className="py-2 text-xs font-bold outline-none bg-transparent w-full"/></div>
+          </div>
+          {regLoading && <p className="text-xs font-bold">Loading...</p>}
+          {Object.keys(regsByStudent).length===0 && !regLoading && <div className="p-8 text-center text-gray-500 text-sm">No registrations in {regFilter} yet.<br/>Student must go: Student Portal → 📝 Register Courses → Select course → Submit.<br/>If student already submitted but you see 0, check Supabase table <b>course_registrations</b>.</div>}
+          {Object.entries(regsByStudent).map(([k, list]:any) => (
+            <div key={k} className="border-2 rounded-2xl p-4">
+              <p className="font-black text-sm">{list[0].student_name} - {list[0].matric_no} - {list[0].level} - {list[0].session} - {normSem(list[0].semester)} Semester</p>
+              <p className="text-[11px] text-gray-500">Semester saved as "{list[0].semester}" → normalized to {normSem(list[0].semester)} so Lecturer will find it.</p>
+              {list.map((r:any) => (<div key={r.id} className="flex justify-between text-sm border-b py-1"><span>{r.course_code} - {r.course_title} ({r.credit_unit} CU)</span><span className={`font-black ${r.status==='APPROVED'?'text-green-700':r.status==='REJECTED'?'text-red-700':'text-amber-700'}`}>{r.status||'PENDING'}</span></div>))}
+              {(list[0].status||'PENDING')==='PENDING' && <div className="flex gap-2 mt-2"><button onClick={()=>approveRegGroup(list,'APPROVED')} className="flex-1 bg-emerald-700 text-white py-2.5 rounded-xl font-black text-xs">✅ APPROVE ALL ({list.length}) → Lecturer Scoresheet + Student Print</button><button onClick={()=>approveRegGroup(list,'REJECTED')} className="flex-1 bg-red-600 text-white py-2.5 rounded-xl font-black text-xs">❌ REJECT ALL</button></div>}
+              {(list[0].status||'PENDING')!=='PENDING' && <p className="text-[11px] text-gray-500 mt-1">Action by: {list[0].approved_by} ({list[0].approved_by_role})</p>}
+            </div>
+          ))}
+        </div>
+      )}
 
       {activeTab==='carryover' && (
         <div className="bg-white rounded-3xl border-2 border-red-400 p-6 space-y-4">
@@ -555,7 +441,7 @@ export const ExamOfficerDashboard: React.FC = () => {
         </div>
       )}
 
-      {activeTab==='course_reg' ? <CourseRegistrationApproval currentUser={currentUser} /> : activeTab==='scoresheets' ? <ScoreSheetViewer currentUser={currentUser} /> : activeTab==='biodata' ? (
+      {activeTab==='scoresheets' ? <ScoreSheetViewer currentUser={currentUser} /> : activeTab==='biodata' ? (
         <div className="bg-white rounded-3xl border-2 border-emerald-300 p-4 space-y-4">
           <div className="flex items-center gap-2 bg-white border rounded-xl px-3"><Search className="w-4 h-4 text-slate-400"/><input value={searchBiodata} onChange={e=>setSearchBiodata(e.target.value)} placeholder="Search Name, Matric" className="flex-1 py-2 text-xs font-bold outline-none"/></div>
           <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-slate-900 text-white"><tr><th className="p-2">Matric</th><th className="p-2">Name</th><th className="p-2">Level</th></tr></thead><tbody>{filteredStudents.map((s:any)=><tr key={s.matricNo} className="border-b"><td className="p-2 font-mono">{s.matricNo}</td><td className="p-2 font-bold">{s.fullName}</td><td className="p-2">{s.level}</td></tr>)}</tbody></table></div>
