@@ -40,6 +40,7 @@ export const LecturerDashboard: React.FC = () => {
   const [allRegs, setAllRegs] = useState<any[]>([]);
   const [regFilter, setRegFilter] = useState('PENDING');
 
+  // ===== UNIVERSAL PROFILE PICTURE - ALL USERS, ONE BUCKET profile_pics =====
   const [profilePic, setProfilePic] = useState<string>(() => localStorage.getItem('lcns_lecturer_pic') || '');
   const [uploadingPic, setUploadingPic] = useState(false);
   const picInputRef = useRef<HTMLInputElement>(null);
@@ -53,7 +54,6 @@ export const LecturerDashboard: React.FC = () => {
     const c = myCourses.find((x: any) => getCode(x) === code);
     return { title: c ? getTitle(c) : code, credit_unit: c ? getUnit(c) : 2, department: (c as any)?.department || 'Nursing Sciences' };
   };
-  // FIX: Normalize semester so 'First' == 'First Semester' == '1st'
   const normSem = (s: any) => {
     const v = String(s || '').toLowerCase();
     if (v.includes('second') || v.includes('2nd') || v === '2') return 'Second';
@@ -79,8 +79,17 @@ export const LecturerDashboard: React.FC = () => {
       const myId = user?.id || '';
       const myName = (user?.fullName || user?.full_name || '').toLowerCase().trim();
       const sb = getSupabase();
+      // 1. Local first (instant)
       const savedPic = localStorage.getItem(`lcns_pic_${myEmail}`) || localStorage.getItem('lcns_lecturer_pic') || (user as any)?.profile_pic || (user as any)?.photo || '';
       if (savedPic) setProfilePic(savedPic);
+      // 2. Backend - if local empty, fetch from users table (shows on new phone)
+      if (!savedPic && sb && myEmail) {
+        try {
+          const { data } = await sb.from('users').select('profile_pic, photo').eq('email', user.email).single();
+          const backendPic = data?.profile_pic || data?.photo || '';
+          if (backendPic) { setProfilePic(backendPic); localStorage.setItem(`lcns_pic_${myEmail}`, backendPic); }
+        } catch {}
+      }
       let display: any[] = [];
       const seen = new Set<string>();
       const pushCourse = (c: any) => {
@@ -144,6 +153,7 @@ export const LecturerDashboard: React.FC = () => {
   const handleRefresh = async () => { setRefreshing(true); setStatus('Refreshing from Registrar...'); await load(); setRefreshing(false); setStatus('Refreshed!'); setTimeout(() => setStatus(null), 4000); };
   useEffect(() => { load(); const h = () => load(); window.addEventListener('lcns_storage_update', h); const iv = setInterval(() => load(), 10000); return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); }; }, []);
 
+  // ===== UNIVERSAL PICTURE UPLOAD - SAVES TO BACKEND users.profile_pic =====
   const handleProfilePicChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]; if (!file) return;
     if (!file.type.startsWith('image/')) { setStatus('Please choose an image file (JPG/PNG)'); return; }
@@ -151,16 +161,43 @@ export const LecturerDashboard: React.FC = () => {
     setUploadingPic(true);
     try {
       const sb = getSupabase(); let url = ''; let sbOk = false;
-      if (sb) { try { const name = `${(currentUser?.email || 'lecturer').replace(/[^a-z0-9]/gi, '_')}_${Date.now()}_${file.name.replace(/\s/g, '_')}`; const { error } = await sb.storage.from('lecturer_pics').upload(name, file); if (!error) { const { data: pub } = sb.storage.from('lecturer_pics').getPublicUrl(name); url = pub.publicUrl; sbOk = true; } } catch (err) { console.log('pic supabase failed, fallback local', err); } }
+      if (sb) {
+        try {
+          const name = `${(currentUser?.email || 'user').replace(/[^a-z0-9]/gi, '_')}_${Date.now()}_${file.name.replace(/\s/g, '_')}`;
+          const { error } = await sb.storage.from('profile_pics').upload(name, file);
+          if (!error) { const { data: pub } = sb.storage.from('profile_pics').getPublicUrl(name); url = pub.publicUrl; sbOk = true; }
+        } catch (err) { console.log('pic supabase failed, fallback local', err); }
+      }
       if (!sbOk) url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(file); });
-      setProfilePic(url); const emailKey = (currentUser?.email || '').toLowerCase(); localStorage.setItem('lcns_lecturer_pic', url); if (emailKey) localStorage.setItem(`lcns_pic_${emailKey}`, url);
-      const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]'); const updatedUsers = allUsers.map((u: any) => u.email === currentUser?.email ? { ...u, profile_pic: url, photo: url } : u); localStorage.setItem('lcns_users', JSON.stringify(updatedUsers));
-      ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user'].forEach(k => { const v = localStorage.getItem(k); if (v) { try { const p = JSON.parse(v); if (p.email === currentUser?.email) localStorage.setItem(k, JSON.stringify({ ...p, profile_pic: url, photo: url })); } catch {} } });
-      setStatus('✅ Profile picture updated!'); window.dispatchEvent(new Event('lcns_storage_update')); setTimeout(() => setStatus(null), 4000);
+      setProfilePic(url);
+      const emailKey = (currentUser?.email || '').toLowerCase();
+      // 1. Local - instant display on this device
+      localStorage.setItem('lcns_lecturer_pic', url);
+      if (emailKey) localStorage.setItem(`lcns_pic_${emailKey}`, url);
+      const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
+      localStorage.setItem('lcns_users', JSON.stringify(allUsers.map((u: any) => u.email === currentUser?.email ? { ...u, profile_pic: url, photo: url } : u)));
+      ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user'].forEach(k => {
+        const v = localStorage.getItem(k); if (v) { try { const p = JSON.parse(v); if (p.email === currentUser?.email) localStorage.setItem(k, JSON.stringify({ ...p, profile_pic: url, photo: url })); } catch {} }
+      });
+      // 2. BACKEND - so it shows on any device / any dashboard / for Exam Officer / HOD
+      if (sb && currentUser?.email) {
+        try { await sb.from('users').update({ profile_pic: url, photo: url }).eq('email', currentUser.email); } catch (e) { console.log('backend pic save failed', e); }
+      }
+      setStatus('✅ Profile picture updated! It will show on all your dashboards.');
+      window.dispatchEvent(new Event('lcns_storage_update'));
+      setTimeout(() => setStatus(null), 4000);
     } catch (err: any) { setStatus('Upload failed: ' + err.message); }
     setUploadingPic(false); if (picInputRef.current) picInputRef.current.value = '';
   };
-  const removeProfilePic = () => { if (!confirm('Remove profile picture?')) return; setProfilePic(''); localStorage.removeItem('lcns_lecturer_pic'); if (currentUser?.email) localStorage.removeItem(`lcns_pic_${(currentUser.email).toLowerCase()}`); setStatus('Profile picture removed'); };
+  const removeProfilePic = async () => {
+    if (!confirm('Remove profile picture?')) return;
+    setProfilePic('');
+    localStorage.removeItem('lcns_lecturer_pic');
+    if (currentUser?.email) localStorage.removeItem(`lcns_pic_${(currentUser.email).toLowerCase()}`);
+    const sb = getSupabase();
+    if (sb && currentUser?.email) { try { await sb.from('users').update({ profile_pic: '', photo: '' }).eq('email', currentUser.email); } catch {} }
+    setStatus('Profile picture removed');
+  };
 
   // ===== MATERIALS =====
   const loadMaterialsForUser = async (userOverride?: any) => {
@@ -193,7 +230,7 @@ export const LecturerDashboard: React.FC = () => {
     setMaterials(materials.filter((m: any) => m.id !== id)); localStorage.setItem('lcns_course_materials', JSON.stringify(JSON.parse(localStorage.getItem('lcns_course_materials') || '[]').filter((m: any) => m.id !== id))); setStatus('Material deleted'); window.dispatchEvent(new Event('lcns_storage_update'));
   };
 
-  // ===== APPROVALS: Load all registrations (for Lecturer / HOD / Exam Officer to see) =====
+  // ===== APPROVALS =====
   const loadAllRegs = async () => {
     const sb = getSupabase(); let list: any[] = [];
     if (sb) { try { const { data } = await sb.from('course_registrations').select('*').order('created_at', { ascending: false }); if (data && data.length > 0) list = data; } catch {} }
@@ -237,7 +274,6 @@ export const LecturerDashboard: React.FC = () => {
     const blob = new Blob([csv], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `CBT_Master_${selectedCbtExam || 'All'}.csv`; a.click(); URL.revokeObjectURL(url);
   };
 
-  // ===== FIXED: LOAD ONLY REGISTERED STUDENTS FOR SCORESHEET =====
   const loadStudentsOfferingCourse = async () => {
     if (!selectedCourse) { setStatus('Type / Select course first'); return; }
     setStatus('Loading registered students...');
@@ -245,34 +281,20 @@ export const LecturerDashboard: React.FC = () => {
       const sb = getSupabase();
       const targetCode = normCode(selectedCourse);
       const targetSem = normSem(selectedSemester);
-      // 1. Get ALL registrations for this course (no strict session/semester filter — we filter in code)
       let regs: any[] = [];
       if (sb) { try { const { data } = await sb.from('course_registrations').select('*').eq('course_code', targetCode); if (data) regs = data; } catch {} }
-      if (regs.length === 0) {
-        regs = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]').filter((r: any) => normCode(r.course_code) === targetCode);
-      }
-      // 2. Keep only APPROVED + PENDING for this session + semester (normalized). If session is empty in old rows, keep them too.
+      if (regs.length === 0) { regs = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]').filter((r: any) => normCode(r.course_code) === targetCode); }
       const matched = regs.filter((r: any) => {
         const st = (r.status || 'PENDING').toUpperCase();
         if (!['APPROVED', 'PENDING'].includes(st)) return false;
-        if (r.session && r.session !== selectedSession && r.session !== '' && selectedSession !== '') {
-          // Allow if session differs only by one year? No — but if lecturer picked wrong session, still show and warn
-          // We keep it if semester matches, so lecturer can see it even with wrong session selected
-        }
         if (r.semester && normSem(r.semester) !== targetSem) return false;
         return true;
       });
-      // If strict semester filter removed everything, fall back to all APPROVED/PENDING for course
       const finalRegs = matched.length > 0 ? matched : regs.filter((r: any) => ['APPROVED', 'PENDING'].includes((r.status || 'PENDING').toUpperCase()));
-      if (finalRegs.length === 0) {
-        setScores([]); setStudentsList([]);
-        setStatus(`⚠️ No student has registered ${targetCode} yet. Tell students: Student Portal → 📝 Register Courses → Select ${targetCode} → Submit. Then HOD/Exam Officer must APPROVE. Matched regs: 0`);
-        return;
-      }
-      // 3. Build student list from REGISTRATION row itself first (so name never disappears), then enrich from users tables
+      if (finalRegs.length === 0) { setScores([]); setStudentsList([]); setStatus(`⚠️ No student has registered ${targetCode} yet. Tell students: Student Portal → 📝 Register Courses → Select ${targetCode} → Submit. Then HOD/Exam Officer must APPROVE.`); return; }
       const localUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
       let supaUsers: any[] = [];
-      if (sb) { try { const { data } = await sb.from('users').select('matric_no, matricNo, fullName, full_name, name, email, sex, gender, level'); if (data) supaUsers = data; } catch {} }
+      if (sb) { try { const { data } = await sb.from('users').select('matric_no, matricNo, fullName, full_name, name, email, sex, gender, level, profile_pic, photo'); if (data) supaUsers = data; } catch {} }
       const byMatric = new Map<string, any>();
       finalRegs.forEach((r: any) => {
         const matric = r.matric_no || r.matricNo || r.matric_number || '';
@@ -285,17 +307,16 @@ export const LecturerDashboard: React.FC = () => {
           email: r.student_email || lu?.email || su?.email || '',
           sex: lu?.sex || lu?.gender || su?.sex || su?.gender || '',
           level: r.level || lu?.level || su?.level || selectedLevel,
+          profile_pic: su?.profile_pic || su?.photo || lu?.profile_pic || '',
           regStatus: r.status || 'PENDING',
           assessment: 0, exam: 0, total: 0,
         });
       });
       const filtered = Array.from(byMatric.values());
-      // 4. Merge existing scores
       const existing = results.filter((r: any) => normCode(r.course_code) === targetCode && r.session === selectedSession);
       const withScores = filtered.map((s: any) => { const ex = existing.find((e: any) => e.student_email === s.email || e.matric_number === s.matricNo); if (ex) return { ...s, assessment: ex.assessment, exam: ex.exam, total: ex.total }; return s; });
-      setStudentsList(withScores);
-      setScores(withScores);
-      setStatus(`✅ Loaded ${filtered.length} REGISTERED students for ${targetCode} - ${selectedLevel} - ${selectedSession} - ${selectedSemester} (APPROVED + PENDING). These are ONLY students who registered.`);
+      setStudentsList(withScores); setScores(withScores);
+      setStatus(`✅ Loaded ${filtered.length} REGISTERED students for ${targetCode} - ${selectedLevel} - ${selectedSession} - ${selectedSemester} (APPROVED + PENDING).`);
       setTimeout(() => setStatus(null), 8000);
     } catch (e: any) { setStatus('Load failed: ' + e.message); }
   };
@@ -385,7 +406,7 @@ export const LecturerDashboard: React.FC = () => {
             <div><label className="text-[10px] font-black">Semester *</label><select value={selectedSemester} onChange={e => setSelectedSemester(e.target.value)} className="w-full p-2.5 border-2 rounded-xl text-xs font-bold"><option>First Semester</option><option>Second Semester</option></select></div>
             <div className="flex items-end"><button onClick={loadStudentsOfferingCourse} className="w-full py-3 bg-slate-900 text-white rounded-xl text-xs font-black">LOAD ONLY REGISTERED STUDENTS</button></div>
           </div>
-          {scores.length > 0 && (<><div className="flex flex-wrap gap-2"><button onClick={submitAllScores} className="px-6 py-3 bg-emerald-700 text-white rounded-xl text-xs font-black">💾 SUBMIT - {scores.length} Registered Students Only</button><button onClick={printPDF} className="px-6 py-3 bg-blue-700 text-white rounded-xl text-xs font-black">🖨️ PRINT PDF</button></div><div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-slate-900 text-white uppercase text-[10px]"><tr><th className="p-2">S/N</th><th className="p-2 text-left">Matric</th><th className="p-2 text-left">Full Name</th><th className="p-2">Reg Status</th><th className="p-2">CA (40)</th><th className="p-2">Exam (60)</th><th className="p-2">Total</th><th className="p-2">Grade</th></tr></thead><tbody>{scores.map((s: any, idx: number) => (<tr key={s.email + s.matricNo} className="border-b"><td className="p-2">{idx + 1}</td><td className="p-2 font-mono font-black">{s.matricNo}</td><td className="p-2 font-bold">{s.fullName} - {s.sex} - {s.level}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full font-black text-[10px] ${s.regStatus === 'APPROVED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>{s.regStatus}</span></td><td className="p-2"><input type="number" min={0} max={40} value={s.assessment} onChange={e => updateScore(idx, 'assessment', parseInt(e.target.value) || 0)} className="w-20 p-1.5 border-2 rounded-lg text-center font-black" /></td><td className="p-2"><input type="number" min={0} max={60} value={s.exam} onChange={e => updateScore(idx, 'exam', parseInt(e.target.value) || 0)} className="w-20 p-1.5 border-2 rounded-lg text-center font-black" /></td><td className="p-2 font-black text-center bg-slate-50">{s.total}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full font-black text-[10px] ${s.total >= 40 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>{getGrade(s.total)}</span></td></tr>))}</tbody></table></div></>)}
+          {scores.length > 0 && (<><div className="flex flex-wrap gap-2"><button onClick={submitAllScores} className="px-6 py-3 bg-emerald-700 text-white rounded-xl text-xs font-black">💾 SUBMIT - {scores.length} Registered Students Only</button><button onClick={printPDF} className="px-6 py-3 bg-blue-700 text-white rounded-xl text-xs font-black">🖨️ PRINT PDF</button></div><div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-slate-900 text-white uppercase text-[10px]"><tr><th className="p-2">S/N</th><th className="p-2">Pic</th><th className="p-2 text-left">Matric</th><th className="p-2 text-left">Full Name</th><th className="p-2">Reg Status</th><th className="p-2">CA (40)</th><th className="p-2">Exam (60)</th><th className="p-2">Total</th><th className="p-2">Grade</th></tr></thead><tbody>{scores.map((s: any, idx: number) => (<tr key={s.email + s.matricNo} className="border-b"><td className="p-2">{idx + 1}</td><td className="p-2">{s.profile_pic ? <img src={s.profile_pic} className="w-8 h-8 rounded-full object-cover" alt="" /> : <div className="w-8 h-8 rounded-full bg-slate-200 flex items-center justify-center font-black text-[10px]">{(s.fullName || 'S').charAt(0)}</div>}</td><td className="p-2 font-mono font-black">{s.matricNo}</td><td className="p-2 font-bold">{s.fullName} - {s.sex} - {s.level}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full font-black text-[10px] ${s.regStatus === 'APPROVED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>{s.regStatus}</span></td><td className="p-2"><input type="number" min={0} max={40} value={s.assessment} onChange={e => updateScore(idx, 'assessment', parseInt(e.target.value) || 0)} className="w-20 p-1.5 border-2 rounded-lg text-center font-black" /></td><td className="p-2"><input type="number" min={0} max={60} value={s.exam} onChange={e => updateScore(idx, 'exam', parseInt(e.target.value) || 0)} className="w-20 p-1.5 border-2 rounded-lg text-center font-black" /></td><td className="p-2 font-black text-center bg-slate-50">{s.total}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full font-black text-[10px] ${s.total >= 40 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>{getGrade(s.total)}</span></td></tr>))}</tbody></table></div></>)}
           {scores.length === 0 && <p className="text-center text-gray-500 text-sm py-4">No students loaded yet. Select Course + Session + Semester → LOAD ONLY REGISTERED STUDENTS</p>}
         </div>
       )}
