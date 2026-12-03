@@ -82,12 +82,12 @@ export const LecturerDashboard: React.FC = () => {
       // 1. Local first (instant)
       const savedPic = localStorage.getItem(`lcns_pic_${myEmail}`) || localStorage.getItem('lcns_lecturer_pic') || (user as any)?.profile_pic || (user as any)?.photo || '';
       if (savedPic) setProfilePic(savedPic);
-      // 2. Backend - if local empty, fetch from users table (shows on new phone)
-      if (!savedPic && sb && myEmail) {
+      // 2. Backend - FIXED: use myEmail (lowercase) + always check backend if local is base64/empty
+      if (sb && myEmail) {
         try {
-          const { data } = await sb.from('users').select('profile_pic, photo').eq('email', user.email).single();
+          const { data } = await sb.from('users').select('profile_pic, photo').eq('email', myEmail).single();
           const backendPic = data?.profile_pic || data?.photo || '';
-          if (backendPic) { setProfilePic(backendPic); localStorage.setItem(`lcns_pic_${myEmail}`, backendPic); }
+          if (backendPic && backendPic.startsWith('http')) { setProfilePic(backendPic); localStorage.setItem(`lcns_pic_${myEmail}`, backendPic); }
         } catch {}
       }
       let display: any[] = [];
@@ -153,49 +153,47 @@ export const LecturerDashboard: React.FC = () => {
   const handleRefresh = async () => { setRefreshing(true); setStatus('Refreshing from Registrar...'); await load(); setRefreshing(false); setStatus('Refreshed!'); setTimeout(() => setStatus(null), 4000); };
   useEffect(() => { load(); const h = () => load(); window.addEventListener('lcns_storage_update', h); const iv = setInterval(() => load(), 10000); return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); }; }, []);
 
-  // ===== UNIVERSAL PICTURE UPLOAD - SAVES TO BACKEND users.profile_pic =====
+  // ===== FIXED UNIVERSAL PICTURE UPLOAD - SAVES TO BACKEND users.profile_pic =====
   const handleProfilePicChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]; if (!file) return;
     if (!file.type.startsWith('image/')) { setStatus('Please choose an image file (JPG/PNG)'); return; }
     if (file.size > 5 * 1024 * 1024) { setStatus('Image too big. Max 5MB'); return; }
     setUploadingPic(true);
     try {
-      const sb = getSupabase(); let url = ''; let sbOk = false;
-      if (sb) {
-        try {
-          const name = `${(currentUser?.email || 'user').replace(/[^a-z0-9]/gi, '_')}_${Date.now()}_${file.name.replace(/\s/g, '_')}`;
-          const { error } = await sb.storage.from('profile_pics').upload(name, file);
-          if (!error) { const { data: pub } = sb.storage.from('profile_pics').getPublicUrl(name); url = pub.publicUrl; sbOk = true; }
-        } catch (err) { console.log('pic supabase failed, fallback local', err); }
-      }
-      if (!sbOk) url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(file); });
+      const sb = getSupabase();
+      const cleanEmail = (currentUser?.email || '').toLowerCase().trim();
+      if (!sb) { setStatus('❌ Supabase not connected - check lib/supabase.ts'); setUploadingPic(false); return; }
+      if (!cleanEmail) { setStatus('❌ No email found. Logout and login again.'); setUploadingPic(false); return; }
+      const name = `${cleanEmail.replace(/[^a-z0-9]/gi, '_')}_${Date.now()}_${file.name.replace(/\s/g, '_')}`;
+      const { error: upErr } = await sb.storage.from('profile_pics').upload(name, file);
+      if (upErr) { setStatus('❌ Storage upload failed: ' + upErr.message + ' - Create bucket profile_pics (Public) in Supabase'); alert('Storage failed: ' + upErr.message); setUploadingPic(false); if (picInputRef.current) picInputRef.current.value = ''; return; }
+      const { data: pub } = sb.storage.from('profile_pics').getPublicUrl(name);
+      const url = pub.publicUrl;
       setProfilePic(url);
-      const emailKey = (currentUser?.email || '').toLowerCase();
-      // 1. Local - instant display on this device
       localStorage.setItem('lcns_lecturer_pic', url);
-      if (emailKey) localStorage.setItem(`lcns_pic_${emailKey}`, url);
+      localStorage.setItem(`lcns_pic_${cleanEmail}`, url);
       const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
-      localStorage.setItem('lcns_users', JSON.stringify(allUsers.map((u: any) => u.email === currentUser?.email ? { ...u, profile_pic: url, photo: url } : u)));
+      localStorage.setItem('lcns_users', JSON.stringify(allUsers.map((u: any) => (u.email || '').toLowerCase() === cleanEmail ? { ...u, profile_pic: url, photo: url } : u)));
       ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user'].forEach(k => {
-        const v = localStorage.getItem(k); if (v) { try { const p = JSON.parse(v); if (p.email === currentUser?.email) localStorage.setItem(k, JSON.stringify({ ...p, profile_pic: url, photo: url })); } catch {} }
+        const v = localStorage.getItem(k); if (v) { try { const p = JSON.parse(v); if ((p.email || '').toLowerCase() === cleanEmail) localStorage.setItem(k, JSON.stringify({ ...p, profile_pic: url, photo: url })); } catch {} }
       });
-      // 2. BACKEND - so it shows on any device / any dashboard / for Exam Officer / HOD
-      if (sb && currentUser?.email) {
-        try { await sb.from('users').update({ profile_pic: url, photo: url }).eq('email', currentUser.email); } catch (e) { console.log('backend pic save failed', e); }
-      }
-      setStatus('✅ Profile picture updated! It will show on all your dashboards.');
+      const { data, error } = await sb.from('users').update({ profile_pic: url, photo: url }).eq('email', cleanEmail).select();
+      if (error) { setStatus('❌ Backend NOT saved: ' + error.message); alert('Backend NOT saved: ' + error.message); }
+      else if (!data || data.length === 0) { setStatus('❌ Backend: 0 rows updated. No user with email ' + cleanEmail); alert('Backend: 0 rows updated! Login email is ' + cleanEmail); }
+      else { setStatus('✅ Profile picture saved to BACKEND! It will show on all devices.'); }
       window.dispatchEvent(new Event('lcns_storage_update'));
-      setTimeout(() => setStatus(null), 4000);
-    } catch (err: any) { setStatus('Upload failed: ' + err.message); }
+      setTimeout(() => setStatus(null), 5000);
+    } catch (err: any) { setStatus('Upload failed: ' + err.message); alert('Upload failed: ' + err.message); }
     setUploadingPic(false); if (picInputRef.current) picInputRef.current.value = '';
   };
   const removeProfilePic = async () => {
     if (!confirm('Remove profile picture?')) return;
     setProfilePic('');
+    const cleanEmail = (currentUser?.email || '').toLowerCase().trim();
     localStorage.removeItem('lcns_lecturer_pic');
-    if (currentUser?.email) localStorage.removeItem(`lcns_pic_${(currentUser.email).toLowerCase()}`);
+    if (cleanEmail) localStorage.removeItem(`lcns_pic_${cleanEmail}`);
     const sb = getSupabase();
-    if (sb && currentUser?.email) { try { await sb.from('users').update({ profile_pic: '', photo: '' }).eq('email', currentUser.email); } catch {} }
+    if (sb && cleanEmail) { const { error } = await sb.from('users').update({ profile_pic: null, photo: null }).eq('email', cleanEmail); if (error) alert('Remove failed in backend: ' + error.message); }
     setStatus('Profile picture removed');
   };
 
@@ -213,14 +211,14 @@ export const LecturerDashboard: React.FC = () => {
     setUploading(true);
     try {
       const sb = getSupabase(); let fileUrl = ''; let storageName = matFile.name; let sbOk = false;
-      if (sb) { try { storageName = `${matCourse}_${Date.now()}_${matFile.name.replace(/\s/g, '_')}`; const { error: upErr } = await sb.storage.from('course_materials').upload(storageName, matFile); if (!upErr) { const { data: pub } = sb.storage.from('course_materials').getPublicUrl(storageName); fileUrl = pub.publicUrl; sbOk = true; } } catch (e) { console.log('Supabase storage failed, fallback', e); } }
-      if (!sbOk) { fileUrl = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(matFile); }); storageName = matFile.name; }
-      const newMat = { id: `MAT-${Date.now()}`, course_code: matCourse, course_title: getCourseInfo(matCourse).title, title: matTitle, file_name: storageName, file_url: fileUrl, file_size: matFile.size, lecturer_email: currentUser?.email, lecturer_name: currentUser?.fullName || currentUser?.email, level: selectedLevel, session: selectedSession, semester: selectedSemester, created_at: new Date().toISOString() };
-      if (sb && sbOk) { try { await sb.from('course_materials').insert(newMat); } catch {} }
+      if (sb) { try { storageName = `${matCourse}_${Date.now()}_${matFile.name.replace(/\s/g, '_')}`; const { error: upErr } = await sb.storage.from('course_materials').upload(storageName, matFile); if (!upErr) { const { data: pub } = sb.storage.from('course_materials').getPublicUrl(storageName); fileUrl = pub.publicUrl; sbOk = true; } else { setStatus('❌ Material storage failed: ' + upErr.message); } } catch (e) { console.log('Supabase storage failed', e); } }
+      if (!sbOk) { setStatus('❌ PDF not uploaded to backend. Create bucket course_materials (Public)'); setUploading(false); return; }
+      const newMat = { id: `MAT-${Date.now()}`, course_code: matCourse, course_title: getCourseInfo(matCourse).title, title: matTitle, file_name: storageName, file_url: fileUrl, file_size: matFile.size, lecturer_email: (currentUser?.email || '').toLowerCase(), lecturer_name: currentUser?.fullName || currentUser?.email, level: selectedLevel, session: selectedSession, semester: selectedSemester, created_at: new Date().toISOString() };
+      if (sb) { try { const { error } = await sb.from('course_materials').insert(newMat); if (error) setStatus('❌ Material DB failed: ' + error.message); } catch {} }
       const allLocal = JSON.parse(localStorage.getItem('lcns_course_materials') || '[]'); allLocal.unshift(newMat); localStorage.setItem('lcns_course_materials', JSON.stringify(allLocal));
       setMaterials([newMat, ...materials]); setMatTitle(''); setMatCourse(''); setMatFile(null);
       const inp = document.getElementById('mat-file-input') as HTMLInputElement | null; if (inp) inp.value = '';
-      setStatus(`✅ PDF Uploaded! Students can now download "${matTitle}" for ${matCourse}`); window.dispatchEvent(new Event('lcns_storage_update')); setTimeout(() => setStatus(null), 5000);
+      setStatus(`✅ PDF Uploaded to BACKEND! Students can now download "${matTitle}" for ${matCourse}`); window.dispatchEvent(new Event('lcns_storage_update')); setTimeout(() => setStatus(null), 5000);
     } catch (e: any) { setStatus('Upload failed: ' + e.message); }
     setUploading(false);
   };
