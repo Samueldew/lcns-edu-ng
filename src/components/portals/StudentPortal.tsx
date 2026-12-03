@@ -121,7 +121,7 @@ const StudentCourseRegistration = ({ matricNo, studentName, studentEmail, level,
     try {
       const rows = selected.map(code => {
         const c: any = availableCourses.find((x: any) => (x.course_code || x.code) === code) || (carryovers || []).find((x: any) => x.course_code === code) || {};
-        return { id: `REG-${Date.now()}-${code}-${Math.floor(Math.random() * 1000)}`, matric_no: matricNo, student_name: studentName, student_email: studentEmail, level, session, semester, course_code: code, course_title: c.course_title || c.title || code, credit_unit: c.credit_unit || c.unit || 3, status: 'PENDING', created_at: new Date().toISOString() };
+        return { id: `REG-${Date.now()}-${code}-${Math.floor(Math.random() * 1000)}`, matric_no: matricNo, student_name: studentName, student_email: (studentEmail || '').toLowerCase(), level, session, semester, course_code: code, course_title: c.course_title || c.title || code, credit_unit: c.credit_unit || c.unit || 3, status: 'PENDING', created_at: new Date().toISOString() };
       });
       try { const { error } = await supabase.from('course_registrations').insert(rows); if (error) throw error; } catch (e) { console.log('supabase insert fallback to local', e); }
       const all = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]');
@@ -286,38 +286,41 @@ export const StudentPortal: React.FC = () => {
       setMaterials(filtered.map((m: any) => ({ ...m, lecturer_pic: getLecturerPic(m.lecturer_email) })));
     } catch {}
   };
-  // ===== FIXED: UPLOAD TO profile_pics + SAVE TO BACKEND users TABLE =====
+  // ===== FIXED: UPLOAD TO profile_pics + SAVE TO BACKEND users TABLE (lowercase email, no base64, shows real error) =====
   const handleProfilePicChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]; if (!file) return;
     if (!file.type.startsWith('image/')) { alert('Choose an image'); return; }
     if (file.size > 5 * 1024 * 1024) { alert('Max 5MB'); return; }
     setUploadingPic(true);
     try {
-      let url = ''; let ok = false;
-      try {
-        const name = `${(safeCurrentUser?.email || 'student').replace(/[^a-z0-9]/gi, '_')}_${Date.now()}_${file.name.replace(/\s/g, '_')}`;
-        const { error } = await supabase.storage.from('profile_pics').upload(name, file);
-        if (!error) { const { data: pub } = supabase.storage.from('profile_pics').getPublicUrl(name); url = pub.publicUrl; ok = true; }
-      } catch {}
-      if (!ok) url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(file); });
+      const cleanEmail = (safeCurrentUser?.email || student?.email || '').toLowerCase().trim();
+      if (!cleanEmail) { alert('No email found. Logout and login again.'); setUploadingPic(false); return; }
+      if (!supabase) { alert('Supabase not connected'); setUploadingPic(false); return; }
+      const name = `${cleanEmail.replace(/[^a-z0-9]/gi, '_')}_${Date.now()}_${file.name.replace(/\s/g, '_')}`;
+      const { error: upErr } = await supabase.storage.from('profile_pics').upload(name, file);
+      if (upErr) { alert('Storage failed: ' + upErr.message + ' - Create bucket profile_pics (Public) in Supabase Storage'); setUploadingPic(false); if (picInputRef.current) picInputRef.current.value = ''; return; }
+      const { data: pub } = supabase.storage.from('profile_pics').getPublicUrl(name);
+      const url = pub.publicUrl;
       setProfilePic(url);
-      const key = `lcns_pic_${(safeCurrentUser?.email || '').toLowerCase()}`;
+      const key = `lcns_pic_${cleanEmail}`;
       localStorage.setItem(key, url); localStorage.setItem('lcns_student_pic', url);
       const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
-      localStorage.setItem('lcns_users', JSON.stringify(allUsers.map((u: any) => u.email === safeCurrentUser?.email ? { ...u, profile_pic: url, photo: url } : u)));
-      ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user'].forEach(k => { const v = localStorage.getItem(k); if (v) { try { const p = JSON.parse(v); if (p.email === safeCurrentUser?.email) localStorage.setItem(k, JSON.stringify({ ...p, profile_pic: url, photo: url })); } catch {} } });
-      // BACKEND - so Lecturer sees it on scoresheet + any device sees it
-      try { await supabase.from('users').update({ profile_pic: url, photo: url }).eq('email', safeCurrentUser?.email); } catch (e) { console.log('backend pic save failed', e); }
+      localStorage.setItem('lcns_users', JSON.stringify(allUsers.map((u: any) => (u.email || '').toLowerCase() === cleanEmail ? { ...u, profile_pic: url, photo: url } : u)));
+      ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user'].forEach(k => { const v = localStorage.getItem(k); if (v) { try { const p = JSON.parse(v); if ((p.email || '').toLowerCase() === cleanEmail) localStorage.setItem(k, JSON.stringify({ ...p, profile_pic: url, photo: url })); } catch {} } });
+      const { data, error } = await supabase.from('users').update({ profile_pic: url, photo: url }).eq('email', cleanEmail).select();
+      if (error) { alert('Backend NOT saved: ' + error.message); }
+      else if (!data || data.length === 0) { alert('Backend: 0 rows updated! No user with email ' + cleanEmail + ' in Supabase users table.'); }
+      else { alert('✅ Profile picture saved to BACKEND! It will show on Dashboard, ID Card, and Lecturer scoresheet.'); }
       window.dispatchEvent(new Event('lcns_storage_update'));
-      alert('✅ Profile picture updated! It will show on Dashboard, ID Card, and Lecturer scoresheet.');
     } catch (e: any) { alert('Upload failed: ' + e.message); }
     setUploadingPic(false);
     if (picInputRef.current) picInputRef.current.value = '';
   };
   const removeProfilePic = async () => {
     if (!confirm('Remove profile picture?')) return;
-    setProfilePic(''); localStorage.removeItem(`lcns_pic_${(safeCurrentUser?.email || '').toLowerCase()}`); localStorage.removeItem('lcns_student_pic');
-    try { await supabase.from('users').update({ profile_pic: '', photo: '' }).eq('email', safeCurrentUser?.email); } catch {}
+    const cleanEmail = (safeCurrentUser?.email || '').toLowerCase().trim();
+    setProfilePic(''); localStorage.removeItem(`lcns_pic_${cleanEmail}`); localStorage.removeItem('lcns_student_pic');
+    if (cleanEmail) { const { error } = await supabase.from('users').update({ profile_pic: null, photo: null }).eq('email', cleanEmail); if (error) alert('Remove failed in backend: ' + error.message); }
     window.dispatchEvent(new Event('lcns_storage_update'));
   };
   useEffect(() => {
@@ -333,13 +336,13 @@ export const StudentPortal: React.FC = () => {
         const { data: setting } = await supabase.from('college_settings').select('*').eq('setting_key', 'CURRENT_SESSION').single();
         const portalSession = setting?.setting_value || COLLEGE_CONFIG.CURRENT_SESSION || '2026/2027';
         setCurrentSessionPortal(portalSession); setSelectedSession(portalSession);
-        const { data: userData } = await supabase.from('users').select('level, current_semester, matric_no, profile_pic, photo').eq('email', safeCurrentUser?.email || student.email).single();
+        const cleanEmail = (safeCurrentUser?.email || student.email || '').toLowerCase().trim();
+        const { data: userData } = await supabase.from('users').select('level, current_semester, matric_no, profile_pic, photo').eq('email', cleanEmail).single();
         if (userData) {
           setStudentRealLevel({ level: userData.level || student.level, semester: userData.current_semester || 'First' });
           if (userData.level && userData.level !== student.level) { student.level = userData.level; }
-          // BACKEND PICTURE - if local empty, use backend
           const backendPic = (userData as any).profile_pic || (userData as any).photo || '';
-          if (backendPic && !profilePic) { setProfilePic(backendPic); localStorage.setItem(`lcns_pic_${(safeCurrentUser?.email || '').toLowerCase()}`, backendPic); }
+          if (backendPic && backendPic.startsWith('http')) { setProfilePic(backendPic); localStorage.setItem(`lcns_pic_${cleanEmail}`, backendPic); }
         }
         const myLevel = userData?.level || (student as any)?.level || 'ND1';
         const { data: assignmentsData } = await supabase.from('course_assignments').select('*');
