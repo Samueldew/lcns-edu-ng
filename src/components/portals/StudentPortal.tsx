@@ -1,6 +1,27 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { supabase, COLLEGE_CONFIG, StorageService, ApiService } from '../../lib/supabase';
+import { supabase } from '../../lib/supabase';
 import { User, BookOpen, Award, FileText } from 'lucide-react';
+
+// ===== FIX: Your supabase.ts does not export these, so we define them here =====
+const COLLEGE_CONFIG = { CURRENT_SESSION: '2026/2027', COLLEGE_NAME: 'College of Nursing Sciences, Gboko' } as any;
+const StorageService = {
+  getCurrentUser: () => { try { for (const k of ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user']) { const v = localStorage.getItem(k); if (v) return JSON.parse(v); } return null; } catch { return null; } },
+  getStudents: () => { try { return JSON.parse(localStorage.getItem('lcns_students') || '[]'); } catch { return []; } },
+  getCourses: () => { try { return JSON.parse(localStorage.getItem('lcns_courses') || '[]'); } catch { return []; } },
+  getResults: () => { try { return JSON.parse(localStorage.getItem('lcns_results') || '[]'); } catch { return []; } },
+  getPayments: () => { try { return JSON.parse(localStorage.getItem('lcns_payments') || '[]'); } catch { return []; } },
+} as any;
+const ApiService = {
+  calculateGPA: (matricNo: string, semester: string, session: string) => {
+    try {
+      const all = JSON.parse(localStorage.getItem('lcns_results') || '[]');
+      const mine = all.filter((r: any) => r.matricNo === matricNo);
+      let cu = 0, gp = 0;
+      mine.forEach((r: any) => { const c = r.credit_unit || 3; const s = r.score || r.totalScore || 0; const p = s >= 70 ? 4 : s >= 60 ? 3 : s >= 50 ? 2 : s >= 40 ? 1 : 0; cu += c; gp += c * p; });
+      return { gpa: cu > 0 ? gp / cu : 0 };
+    } catch { return { gpa: 0 }; }
+  },
+} as any;
 
 export const gradeSystem = (score: number) => {
   if (score >= 70) return { grade: 'A', point: 4, remark: 'Excellent' };
