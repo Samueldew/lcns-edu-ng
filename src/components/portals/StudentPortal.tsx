@@ -180,7 +180,7 @@ const StudentCourseRegistration = ({ matricNo, studentName, studentEmail, level,
   );
 };
 
-// ===== SHARED: APPROVAL PANEL — Use this same component in HOD / Exam Officer / Lecturer dashboard =====
+// ===== SHARED: APPROVAL PANEL =====
 export const CourseApprovalPanel = ({ approverName, approverRole }: any) => {
   const [regs, setRegs] = useState<any[]>([]);
   const [filter, setFilter] = useState('PENDING');
@@ -267,6 +267,7 @@ export const StudentPortal: React.FC = () => {
     return () => { window.removeEventListener('lcns_storage_update', loadResults); window.removeEventListener('storage', loadResults); };
   }, []);
   const [materials, setMaterials] = useState<any[]>([]);
+  // ===== UNIVERSAL PICTURE - profile_pics bucket, backend users.profile_pic =====
   const [profilePic, setProfilePic] = useState<string>(() => localStorage.getItem(`lcns_pic_${(safeCurrentUser?.email || '').toLowerCase()}`) || localStorage.getItem('lcns_student_pic') || safeCurrentUser?.profile_pic || safeCurrentUser?.photo || (student as any)?.photoUrl || '');
   const [uploadingPic, setUploadingPic] = useState(false);
   const picInputRef = useRef<HTMLInputElement>(null);
@@ -285,6 +286,7 @@ export const StudentPortal: React.FC = () => {
       setMaterials(filtered.map((m: any) => ({ ...m, lecturer_pic: getLecturerPic(m.lecturer_email) })));
     } catch {}
   };
+  // ===== FIXED: UPLOAD TO profile_pics + SAVE TO BACKEND users TABLE =====
   const handleProfilePicChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]; if (!file) return;
     if (!file.type.startsWith('image/')) { alert('Choose an image'); return; }
@@ -294,8 +296,8 @@ export const StudentPortal: React.FC = () => {
       let url = ''; let ok = false;
       try {
         const name = `${(safeCurrentUser?.email || 'student').replace(/[^a-z0-9]/gi, '_')}_${Date.now()}_${file.name.replace(/\s/g, '_')}`;
-        const { error } = await supabase.storage.from('student_pics').upload(name, file);
-        if (!error) { const { data: pub } = supabase.storage.from('student_pics').getPublicUrl(name); url = pub.publicUrl; ok = true; }
+        const { error } = await supabase.storage.from('profile_pics').upload(name, file);
+        if (!error) { const { data: pub } = supabase.storage.from('profile_pics').getPublicUrl(name); url = pub.publicUrl; ok = true; }
       } catch {}
       if (!ok) url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(file); });
       setProfilePic(url);
@@ -304,11 +306,19 @@ export const StudentPortal: React.FC = () => {
       const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
       localStorage.setItem('lcns_users', JSON.stringify(allUsers.map((u: any) => u.email === safeCurrentUser?.email ? { ...u, profile_pic: url, photo: url } : u)));
       ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user'].forEach(k => { const v = localStorage.getItem(k); if (v) { try { const p = JSON.parse(v); if (p.email === safeCurrentUser?.email) localStorage.setItem(k, JSON.stringify({ ...p, profile_pic: url, photo: url })); } catch {} } });
+      // BACKEND - so Lecturer sees it on scoresheet + any device sees it
+      try { await supabase.from('users').update({ profile_pic: url, photo: url }).eq('email', safeCurrentUser?.email); } catch (e) { console.log('backend pic save failed', e); }
       window.dispatchEvent(new Event('lcns_storage_update'));
-      alert('✅ Profile picture updated!');
+      alert('✅ Profile picture updated! It will show on Dashboard, ID Card, and Lecturer scoresheet.');
     } catch (e: any) { alert('Upload failed: ' + e.message); }
     setUploadingPic(false);
     if (picInputRef.current) picInputRef.current.value = '';
+  };
+  const removeProfilePic = async () => {
+    if (!confirm('Remove profile picture?')) return;
+    setProfilePic(''); localStorage.removeItem(`lcns_pic_${(safeCurrentUser?.email || '').toLowerCase()}`); localStorage.removeItem('lcns_student_pic');
+    try { await supabase.from('users').update({ profile_pic: '', photo: '' }).eq('email', safeCurrentUser?.email); } catch {}
+    window.dispatchEvent(new Event('lcns_storage_update'));
   };
   useEffect(() => {
     loadMaterials();
@@ -323,8 +333,14 @@ export const StudentPortal: React.FC = () => {
         const { data: setting } = await supabase.from('college_settings').select('*').eq('setting_key', 'CURRENT_SESSION').single();
         const portalSession = setting?.setting_value || COLLEGE_CONFIG.CURRENT_SESSION || '2026/2027';
         setCurrentSessionPortal(portalSession); setSelectedSession(portalSession);
-        const { data: userData } = await supabase.from('users').select('level, current_semester, matric_no').eq('email', safeCurrentUser?.email || student.email).single();
-        if (userData) { setStudentRealLevel({ level: userData.level || student.level, semester: userData.current_semester || 'First' }); if (userData.level && userData.level !== student.level) { student.level = userData.level; } }
+        const { data: userData } = await supabase.from('users').select('level, current_semester, matric_no, profile_pic, photo').eq('email', safeCurrentUser?.email || student.email).single();
+        if (userData) {
+          setStudentRealLevel({ level: userData.level || student.level, semester: userData.current_semester || 'First' });
+          if (userData.level && userData.level !== student.level) { student.level = userData.level; }
+          // BACKEND PICTURE - if local empty, use backend
+          const backendPic = (userData as any).profile_pic || (userData as any).photo || '';
+          if (backendPic && !profilePic) { setProfilePic(backendPic); localStorage.setItem(`lcns_pic_${(safeCurrentUser?.email || '').toLowerCase()}`, backendPic); }
+        }
         const myLevel = userData?.level || (student as any)?.level || 'ND1';
         const { data: assignmentsData } = await supabase.from('course_assignments').select('*');
         const assignmentsMap: any = {}; (assignmentsData || []).forEach((a: any) => { assignmentsMap[a.course_id] = a.lecturer_name; });
@@ -378,8 +394,9 @@ export const StudentPortal: React.FC = () => {
               <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300 bg-emerald-800 px-3 py-1 rounded-full">Student • {studentRealLevel.level} {studentRealLevel.semester} • {studentMatricSafe} • {isResultPublished ? '✅ Published' : '🔒 Awaiting Senate'} • CGPA {myCGPAData.cgpa.toFixed(2)} • Portal: {currentSessionPortal} • Courses: {supabaseCourses.length} Backend • Registered: {registeredCourses.length} • Backend: {backendRegistrations.length} {myCarryovers.length > 0 ? `• 🔴 Carryovers: ${myCarryovers.length}` : ''}</span>
               <h1 className="text-xl sm:text-2xl font-black uppercase mt-1.5">{displayName} - {currentSessionPortal} - {studentRealLevel.level} {studentRealLevel.semester}</h1>
               <p className="text-xs text-emerald-200">Matric: <strong className="text-white">{displayMatric}</strong> • {student.program} • Level: {studentRealLevel.level} {studentRealLevel.semester} Semester • CGPA: {myCGPAData.cgpa.toFixed(2)} • {myCGPAData.classification.class} • Available: {availableCourses.length} for {studentRealLevel.level} {studentRealLevel.semester} - Session {currentSessionPortal}</p>
-              <div className="flex gap-2 mt-2">
+              <div className="flex gap-2 mt-2 flex-wrap">
                 <button onClick={() => picInputRef.current?.click()} className="px-3 py-1 bg-amber-400 text-black rounded-lg text-[11px] font-black">{uploadingPic ? 'Uploading...' : profilePic ? '📷 Change My Picture' : '📷 Upload My Picture'}</button>
+                {profilePic && <button onClick={removeProfilePic} className="px-3 py-1 bg-red-500 text-white rounded-lg text-[11px] font-black">Remove Picture</button>}
               </div>
             </div>
           </div>
@@ -435,7 +452,10 @@ export const StudentPortal: React.FC = () => {
       )}
       {activeTab === 'transcript' && (
         <div className="bg-white rounded-3xl border-2 p-5">
-          <h3 className="font-black">🎓 OFFICIAL ACADEMIC TRANSCRIPT</h3>
+          <div className="flex items-center gap-3">
+            {profilePic ? <img src={profilePic} className="w-16 h-16 rounded-full object-cover border-2 border-blue-900" alt="" /> : <div className="w-16 h-16 rounded-full bg-blue-900 text-white flex items-center justify-center font-black text-xl">{displayName.charAt(0)}</div>}
+            <div><h3 className="font-black">🎓 OFFICIAL ACADEMIC TRANSCRIPT</h3><p className="text-xs text-gray-500">College of Nursing Sciences, Catholic Diocese of Gboko</p></div>
+          </div>
           <div className="mt-4 grid grid-cols-2 gap-2 text-[12px] border-2 border-black p-3 bg-gray-50"><div><b>Full Name:</b> <span className="uppercase font-bold">{displayName}</span></div><div><b>Matric No:</b> <b>{displayMatric}</b></div><div><b>Level:</b> {studentRealLevel.level}</div><div><b>CGPA (ND1→HND2):</b> <b className="text-blue-700 text-[14px]">{myCGPAData.cgpa.toFixed(2)}</b></div></div>
           <div className="mt-4"><button onClick={() => window.print()} className="bg-blue-900 text-white px-8 py-3 rounded font-bold">🖨️ PRINT OFFICIAL TRANSCRIPT (WITH GPA & CGPA)</button></div>
         </div>
@@ -455,6 +475,7 @@ export const StudentPortal: React.FC = () => {
             <p className="font-black mt-2 uppercase">{displayName}</p>
             <p className="text-xs">{displayMatric} • {studentRealLevel.level} • {student.program}</p>
             <p className="text-[10px] mt-1 bg-emerald-900 text-white inline-block px-2 py-1 rounded">COLLEGE OF NURSING SCIENCES, GBOKO</p>
+            <div className="mt-3 flex justify-center gap-2"><button onClick={() => picInputRef.current?.click()} className="px-3 py-1.5 bg-amber-400 text-black rounded-lg text-[11px] font-black">{profilePic ? '📷 Change ID Picture' : '📷 Upload ID Picture'}</button><button onClick={() => window.print()} className="px-3 py-1.5 bg-emerald-900 text-white rounded-lg text-[11px] font-black">🖨️ Print ID</button></div>
           </div>
         </div>
       )}
