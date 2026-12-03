@@ -98,6 +98,125 @@ const ApplicantDashboardCBT = ({ applicant }: { applicant: any }) => {
   );
 };
 
+// ===== NEW: STUDENT COURSE REGISTRATION + APPROVAL + PRINT APPROVED FORM =====
+const StudentCourseRegistration = ({ matricNo, studentName, studentEmail, level, session, semester, availableCourses, carryovers }: any) => {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [myRegs, setMyRegs] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const loadMine = async () => {
+    try {
+      const { data } = await supabase.from('course_registrations').select('*').eq('matric_no', matricNo).eq('session', session).order('created_at');
+      if (data && data.length > 0) { setMyRegs(data); return; }
+    } catch {}
+    try {
+      const local = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]').filter((r: any) => r.matric_no === matricNo && r.session === session);
+      setMyRegs(local);
+    } catch {}
+  };
+  useEffect(() => { loadMine(); const h = () => loadMine(); window.addEventListener('lcns_storage_update', h); const iv = setInterval(loadMine, 5000); return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); }; }, [matricNo, session, semester]);
+  const toggle = (code: string) => setSelected(s => s.includes(code) ? s.filter(c => c !== code) : [...s, code]);
+  const submitReg = async () => {
+    if (selected.length === 0) return alert('Select at least 1 course');
+    setLoading(true);
+    try {
+      const rows = selected.map(code => {
+        const c: any = availableCourses.find((x: any) => (x.course_code || x.code) === code) || (carryovers || []).find((x: any) => x.course_code === code) || {};
+        return { id: `REG-${Date.now()}-${code}-${Math.floor(Math.random() * 1000)}`, matric_no: matricNo, student_name: studentName, student_email: studentEmail, level, session, semester, course_code: code, course_title: c.course_title || c.title || code, credit_unit: c.credit_unit || c.unit || 3, status: 'PENDING', created_at: new Date().toISOString() };
+      });
+      try { const { error } = await supabase.from('course_registrations').insert(rows); if (error) throw error; } catch (e) { console.log('supabase insert fallback to local', e); }
+      const all = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]');
+      localStorage.setItem('lcns_course_registrations', JSON.stringify([...rows, ...all]));
+      alert('✅ Registration submitted! Waiting for Exam Officer / HOD approval.');
+      setSelected([]); loadMine(); window.dispatchEvent(new Event('lcns_storage_update'));
+    } catch (e: any) { alert('Submit failed: ' + e.message); }
+    setLoading(false);
+  };
+  const approved = myRegs.filter((r: any) => r.status === 'APPROVED');
+  const pending = myRegs.filter((r: any) => r.status === 'PENDING');
+  const rejected = myRegs.filter((r: any) => r.status === 'REJECTED');
+  const printApprovedForm = () => {
+    if (approved.length === 0) return alert('No approved course yet. Wait for HOD / Exam Officer.');
+    const w = window.open('', '_blank'); if (!w) return;
+    const rows = approved.map((r: any, i: number) => `<tr><td style="border:1px solid #000;padding:8px">${i + 1}</td><td style="border:1px solid #000;padding:8px;font-weight:bold">${r.course_code}</td><td style="border:1px solid #000;padding:8px">${r.course_title}</td><td style="border:1px solid #000;padding:8px;text-align:center">${r.credit_unit}</td><td style="border:1px solid #000;padding:8px;text-align:center">${r.status}</td></tr>`).join('');
+    const totalCU = approved.reduce((a: number, r: any) => a + Number(r.credit_unit || 0), 0);
+    w.document.write(`<html><head><title>Approved Course Form - ${matricNo}</title></head><body style="font-family:Arial;padding:30px">
+      <div style="text-align:center;border-bottom:4px double #000;padding-bottom:10px">
+        <img src="/logo.png" onerror="this.style.display='none'" style="width:85px;height:85px;object-fit:contain" />
+        <h1 style="margin:5px 0;font-size:23px">COLLEGE OF NURSING SCIENCES</h1>
+        <h2 style="margin:0;font-size:16px">CATHOLIC DIOCESE OF GBOKO</h2>
+        <p style="margin:5px 0;font-size:12px">P.M.B. 123, Gboko, Benue State | Email: info@lcns.edu.ng | APPROVED COURSE REGISTRATION FORM</p>
+      </div>
+      <h3 style="text-align:center;text-decoration:underline">APPROVED COURSE REGISTRATION FORM - ${session} - ${semester} Semester</h3>
+      <table style="width:100%;font-size:13px"><tr><td><b>Full Name:</b> ${studentName}</td><td><b>Matric No:</b> ${matricNo}</td></tr><tr><td><b>Level:</b> ${level}</td><td><b>Session / Semester:</b> ${session} / ${semester}</td></tr><tr><td><b>Status:</b> <span style="color:green;font-weight:bold">APPROVED</span></td><td><b>Approved By:</b> ${approved[0]?.approved_by || ''} (${approved[0]?.approved_by_role || ''})</td></tr></table>
+      <table style="width:100%;border-collapse:collapse;margin-top:15px;font-size:13px"><thead><tr><th style="border:1px solid #000;padding:8px;background:#000;color:#fff">S/N</th><th style="border:1px solid #000;padding:8px;background:#000;color:#fff">Course Code</th><th style="border:1px solid #000;padding:8px;background:#000;color:#fff">Course Title</th><th style="border:1px solid #000;padding:8px;background:#000;color:#fff">Credit Unit</th><th style="border:1px solid #000;padding:8px;background:#000;color:#fff">Status</th></tr></thead><tbody>${rows}</tbody></table>
+      <p><b>Total Credit Units Approved: ${totalCU}</b> | Total Courses Approved: ${approved.length}</p>
+      <div style="display:flex;justify-content:space-between;margin-top:60px;font-size:13px"><div>_________________________<br/>Student Signature & Date</div><div>_________________________<br/>Exam Officer / HOD Signature & Date</div><div>_________________________<br/>Provost / Registrar Stamp</div></div>
+      <p style="text-align:center;font-size:11px;margin-top:30px">This form must be printed, signed and submitted to Exam Officer. Without approval stamp, registration is not valid.</p>
+      <script>window.print()</script></body></html>`);
+    w.document.close();
+  };
+  const allToShow = [...availableCourses, ...(carryovers || []).filter((c: any) => !availableCourses.find((x: any) => (x.course_code || x.code) === c.course_code))];
+  return (
+    <div className="bg-white rounded-3xl border-2 p-5 space-y-4">
+      <h3 className="font-black">📝 Course Registration - {session} - {semester} Semester</h3>
+      <div className="bg-yellow-50 border-2 border-yellow-400 p-3 rounded-xl text-xs font-bold">Select your courses → Submit → Wait for Exam Officer / HOD to APPROVE → Then PRINT Approved Form and submit hard copy.</div>
+      <div className="grid md:grid-cols-2 gap-2">
+        {allToShow.map((c: any) => {
+          const code = c.course_code || c.code; const already = myRegs.find((r: any) => r.course_code === code);
+          const isCarry = (carryovers || []).some((x: any) => x.course_code === code);
+          return <label key={code} className={`border-2 rounded-xl p-3 flex gap-2 cursor-pointer ${selected.includes(code) ? 'border-emerald-600 bg-emerald-50' : ''} ${isCarry ? 'border-red-300 bg-red-50' : ''}`}><input type="checkbox" checked={selected.includes(code)} disabled={!!already} onChange={() => toggle(code)} /><div><p className="font-black text-sm">{code} - {c.course_title || c.title} {isCarry ? '🔴 CARRYOVER' : ''}</p><p className="text-[11px] text-gray-500">{c.credit_unit || 3} CU • {already ? `Already: ${already.status}` : 'Not registered'}</p></div></label>
+        })}
+      </div>
+      {allToShow.length === 0 && <p className="text-center text-gray-500 text-sm py-4">No courses for your level yet. Registrar will add soon.</p>}
+      <button onClick={submitReg} disabled={loading} className="w-full bg-emerald-800 text-white py-3 rounded-xl font-black">{loading ? 'Submitting...' : '📤 SUBMIT REGISTRATION FOR APPROVAL'}</button>
+      <div className="border-t pt-3">
+        <h4 className="font-black text-sm">My Registration Status</h4>
+        <p className="text-xs">✅ Approved: {approved.length} | ⏳ Pending: {pending.length} | ❌ Rejected: {rejected.length}</p>
+        {myRegs.map((r: any) => (<div key={r.id} className="flex justify-between border rounded-xl p-2 mt-2 text-sm"><span><b>{r.course_code}</b> - {r.course_title}</span><span className={`font-black ${r.status === 'APPROVED' ? 'text-green-700' : r.status === 'REJECTED' ? 'text-red-700' : 'text-amber-700'}`}>{r.status} {r.approved_by ? `by ${r.approved_by}` : ''}</span></div>))}
+        {approved.length > 0 && <button onClick={printApprovedForm} className="w-full mt-3 bg-blue-900 text-white py-3 rounded-xl font-black">🖨️ PRINT APPROVED COURSE FORM (With School Name + Logo)</button>}
+        {approved.length === 0 && <p className="text-xs text-gray-500 mt-2">Print button will appear only after Exam Officer / HOD approves at least 1 course.</p>}
+      </div>
+    </div>
+  );
+};
+
+// ===== SHARED: APPROVAL PANEL — Use this same component in HOD / Exam Officer / Lecturer dashboard =====
+export const CourseApprovalPanel = ({ approverName, approverRole }: any) => {
+  const [regs, setRegs] = useState<any[]>([]);
+  const [filter, setFilter] = useState('PENDING');
+  const load = async () => {
+    try { const { data } = await supabase.from('course_registrations').select('*').order('created_at', { ascending: false }); if (data && data.length > 0) { setRegs(data); return; } } catch {}
+    setRegs(JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]'));
+  };
+  useEffect(() => { load(); const h = () => load(); window.addEventListener('lcns_storage_update', h); const iv = setInterval(load, 5000); return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); }; }, []);
+  const act = async (list: any[], status: string) => {
+    if (status === 'REJECTED' && !confirm('Reject this registration?')) return;
+    for (const r of list) { try { await supabase.from('course_registrations').update({ status, approved_by: approverName, approved_by_role: approverRole, approved_at: new Date().toISOString() }).eq('id', r.id); } catch {} }
+    const all = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]').map((x: any) => list.find((y: any) => y.id === x.id) ? { ...x, status, approved_by: approverName, approved_by_role: approverRole } : x);
+    localStorage.setItem('lcns_course_registrations', JSON.stringify(all));
+    setRegs((prev: any[]) => prev.map((x: any) => list.find((y: any) => y.id === x.id) ? { ...x, status, approved_by: approverName, approved_by_role: approverRole } : x));
+    window.dispatchEvent(new Event('lcns_storage_update'));
+    alert(status === 'APPROVED' ? '✅ Approved! Student can now print form.' : '❌ Rejected.');
+  };
+  const shown = regs.filter((r: any) => filter === 'ALL' || r.status === filter);
+  const byStudent: any = {}; shown.forEach((r: any) => { const k = `${r.matric_no}-${r.session}-${r.semester}`; if (!byStudent[k]) byStudent[k] = []; byStudent[k].push(r); });
+  return (
+    <div className="bg-white rounded-3xl border-2 p-5 space-y-3">
+      <h3 className="font-black">✅ Course Registration Approvals - {approverRole}</h3>
+      <div className="flex gap-2 flex-wrap">{['PENDING', 'APPROVED', 'REJECTED', 'ALL'].map(f => (<button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 rounded-full text-xs font-black ${filter === f ? 'bg-blue-900 text-white' : 'bg-slate-100'}`}>{f} ({regs.filter((r: any) => f === 'ALL' || r.status === f).length})</button>))}</div>
+      {Object.entries(byStudent).map(([k, list]: any) => (
+        <div key={k} className="border-2 rounded-2xl p-3">
+          <p className="font-black text-sm">{list[0].student_name} - {list[0].matric_no} - {list[0].level} - {list[0].session} - {list[0].semester}</p>
+          {list.map((r: any) => (<div key={r.id} className="flex justify-between text-sm border-b py-1"><span>{r.course_code} - {r.course_title} ({r.credit_unit} CU)</span><span className="font-black">{r.status}</span></div>))}
+          {list[0].status === 'PENDING' && <div className="flex gap-2 mt-2"><button onClick={() => act(list, 'APPROVED')} className="flex-1 bg-emerald-700 text-white py-2 rounded-xl font-black text-xs">✅ APPROVE ALL ({list.length})</button><button onClick={() => act(list, 'REJECTED')} className="flex-1 bg-red-600 text-white py-2 rounded-xl font-black text-xs">❌ REJECT ALL</button></div>}
+          {list[0].status !== 'PENDING' && <p className="text-[11px] text-gray-500 mt-1">Action by: {list[0].approved_by} ({list[0].approved_by_role})</p>}
+        </div>
+      ))}
+      {Object.keys(byStudent).length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No registrations in {filter} yet.</p>}
+    </div>
+  );
+};
+
 export const StudentPortal: React.FC = () => {
   const safeCurrentUser = (() => {
     try {
@@ -115,7 +234,7 @@ export const StudentPortal: React.FC = () => {
   const allCourses = StorageService.getCourses() || [];
   const allResults = StorageService.getResults() || [];
   const allPayments = StorageService.getPayments() || [];
-  const [activeTab, setActiveTab] = useState<'courses' | 'results' | 'fees' | 'idcard' | 'cbt' | 'transcript' | 'materials'>('courses');
+  const [activeTab, setActiveTab] = useState<'courses' | 'results' | 'fees' | 'idcard' | 'cbt' | 'transcript' | 'materials' | 'register'>('courses');
   const [selectedSemester, setSelectedSemester] = useState<'First' | 'Second'>('First');
   const [selectedSession, setSelectedSession] = useState(COLLEGE_CONFIG.CURRENT_SESSION || '2026/2027');
   const [resultComputation, setResultComputation] = useState<any[]>(() => { try { return JSON.parse(localStorage.getItem('lcns_results') || '[]'); } catch { return []; } });
@@ -279,6 +398,7 @@ export const StudentPortal: React.FC = () => {
         </div>
         <div className="mt-4 pt-4 border-t border-emerald-800/80 flex flex-wrap gap-2 text-xs font-bold no-print">
           <button onClick={() => setActiveTab('courses')} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'courses' ? 'bg-amber-500 text-slate-950 ring-2 ring-white' : 'bg-emerald-900/80 text-emerald-100'}`}><BookOpen className="w-3.5 h-3.5" /><span>📚 Courses - {availableCourses.length} - {currentSessionPortal}</span></button>
+          <button onClick={() => setActiveTab('register')} className={`px-4 py-2 rounded-xl ${activeTab === 'register' ? 'bg-white text-emerald-950 ring-2 ring-amber-400' : 'bg-emerald-900/80 text-emerald-100'}`}>📝 Register Courses</button>
           <button onClick={() => setActiveTab('results')} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'results' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-900/80 text-emerald-100'}`}><Award className="w-3.5 h-3.5" /><span>Results - {currentSessionPortal}</span></button>
           <button onClick={() => setActiveTab('transcript')} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'transcript' ? 'bg-blue-600 text-white' : 'bg-blue-900/80 text-blue-100 border border-blue-400'}`}><FileText className="w-3.5 h-3.5" /><span>🎓 TRANSCRIPT - {currentSessionPortal}</span></button>
           <button onClick={() => setActiveTab('fees')} className={`px-4 py-2 rounded-xl ${activeTab === 'fees' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-900/80 text-emerald-100'}`}>Fees - {currentSessionPortal}</button>
@@ -295,6 +415,7 @@ export const StudentPortal: React.FC = () => {
           ))}
         </div>
       )}
+      {activeTab === 'register' && <StudentCourseRegistration matricNo={displayMatric} studentName={displayName} studentEmail={student.email} level={studentRealLevel.level} session={currentSessionPortal} semester={studentRealLevel.semester} availableCourses={availableCourses} carryovers={myCarryovers} />}
       {activeTab === 'courses' && (
         <div className="bg-white rounded-3xl border-2 p-5 space-y-3">
           <h3 className="font-black">📚 Available Courses - {studentRealLevel.level} {studentRealLevel.semester} - {currentSessionPortal}</h3>
