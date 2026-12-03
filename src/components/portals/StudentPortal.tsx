@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase, COLLEGE_CONFIG, StorageService, ApiService } from '../../lib/supabase';
 import { User, BookOpen, Award, FileText } from 'lucide-react';
 
-// ===== HELPERS FROM YOUR WORD FILE =====
 export const gradeSystem = (score: number) => {
   if (score >= 70) return { grade: 'A', point: 4, remark: 'Excellent' };
   if (score >= 60) return { grade: 'B', point: 3, remark: 'Very Good' };
@@ -47,7 +46,6 @@ const useSenateRatification = (session: string, semester: string) => {
   return senateData;
 };
 
-// ===== CBT FOR APPLICANT (FROM YOUR WORD FILE) =====
 const ApplicantDashboardCBT = ({ applicant }: { applicant: any }) => {
   const [showExam, setShowExam] = useState(false);
   const [selectedExam, setSelectedExam] = useState<any>(null);
@@ -79,7 +77,6 @@ const ApplicantDashboardCBT = ({ applicant }: { applicant: any }) => {
   );
 };
 
-// ===== MAIN STUDENT PORTAL - FROM YOUR WORD FILE =====
 export const StudentPortal: React.FC = () => {
   const safeCurrentUser = (() => {
     try {
@@ -88,18 +85,15 @@ export const StudentPortal: React.FC = () => {
       return StorageService.getCurrentUser();
     } catch { return null; }
   })();
-
   const currentStudentMatric = safeCurrentUser?.matricNo || safeCurrentUser?.matric_no || safeCurrentUser?.matricNumber || 'LCNS/2026/ND/014';
   const students = StorageService.getStudents() || [];
   let student = students.find((s) => s.matricNo === currentStudentMatric) || students[0];
   if (!student) {
     student = { matricNo: currentStudentMatric, fullName: safeCurrentUser?.fullName || 'LCNS Student', level: safeCurrentUser?.level || 'ND1', program: safeCurrentUser?.department || 'Nursing Sciences', department: 'Nursing Sciences', email: safeCurrentUser?.email || 'student@lcns.edu.ng', photoUrl: safeCurrentUser?.photoUrl || '', status: 'ACTIVE', session: '2026/2027' } as any;
   }
-
   const allCourses = StorageService.getCourses() || [];
   const allResults = StorageService.getResults() || [];
   const allPayments = StorageService.getPayments() || [];
-
   const [activeTab, setActiveTab] = useState<'courses' | 'results' | 'fees' | 'idcard' | 'cbt' | 'transcript' | 'materials'>('courses');
   const [selectedSemester, setSelectedSemester] = useState<'First' | 'Second'>('First');
   const [selectedSession, setSelectedSession] = useState(COLLEGE_CONFIG.CURRENT_SESSION || '2026/2027');
@@ -110,8 +104,6 @@ export const StudentPortal: React.FC = () => {
   const [backendRegistrations, setBackendRegistrations] = useState<any[]>([]);
   const [currentSessionPortal, setCurrentSessionPortal] = useState<string>(COLLEGE_CONFIG.CURRENT_SESSION || '2026/2027');
   const [studentRealLevel, setStudentRealLevel] = useState<any>({ level: student.level, semester: 'First' });
-
-  // ===== CARRYOVER (FROM YOUR WORD FILE) =====
   const [myCarryovers, setMyCarryovers] = useState<any[]>([]);
   const [carryoverLoading, setCarryoverLoading] = useState(false);
   const loadMyCarryovers = async () => {
@@ -129,25 +121,20 @@ export const StudentPortal: React.FC = () => {
     setCarryoverLoading(false);
   };
   useEffect(() => { loadMyCarryovers(); }, [currentStudentMatric]);
-
   useEffect(() => {
     const loadResults = () => { try { setResultComputation(JSON.parse(localStorage.getItem('lcns_results') || '[]')); } catch {} };
     loadResults(); window.addEventListener('lcns_storage_update', loadResults); window.addEventListener('storage', loadResults);
     return () => { window.removeEventListener('lcns_storage_update', loadResults); window.removeEventListener('storage', loadResults); };
   }, []);
-
-  // ===== NEW: MATERIALS + PROFILE PICTURE =====
   const [materials, setMaterials] = useState<any[]>([]);
   const [profilePic, setProfilePic] = useState<string>(() => localStorage.getItem(`lcns_pic_${(safeCurrentUser?.email || '').toLowerCase()}`) || localStorage.getItem('lcns_student_pic') || safeCurrentUser?.profile_pic || safeCurrentUser?.photo || (student as any)?.photoUrl || '');
   const [uploadingPic, setUploadingPic] = useState(false);
   const picInputRef = useRef<HTMLInputElement>(null);
-
   const getLecturerPic = (lecturerEmail: string) => {
     const all = JSON.parse(localStorage.getItem('lcns_users') || '[]');
     const lec = all.find((u: any) => (u.email || '').toLowerCase() === (lecturerEmail || '').toLowerCase());
     return lec?.profile_pic || lec?.photo || localStorage.getItem(`lcns_pic_${(lecturerEmail || '').toLowerCase()}`) || '';
   };
-
   const loadMaterials = async () => {
     try {
       let list: any[] = [];
@@ -158,7 +145,6 @@ export const StudentPortal: React.FC = () => {
       setMaterials(filtered.map((m: any) => ({ ...m, lecturer_pic: getLecturerPic(m.lecturer_email) })));
     } catch {}
   };
-
   const handleProfilePicChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]; if (!file) return;
     if (!file.type.startsWith('image/')) { alert('Choose an image'); return; }
@@ -184,7 +170,6 @@ export const StudentPortal: React.FC = () => {
     setUploadingPic(false);
     if (picInputRef.current) picInputRef.current.value = '';
   };
-
   useEffect(() => {
     loadMaterials();
     const h = () => loadMaterials();
@@ -192,8 +177,6 @@ export const StudentPortal: React.FC = () => {
     const iv = setInterval(() => loadMaterials(), 10000);
     return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); };
   }, [backendRegistrations, registeredCourses]);
-
-  // ===== BACKEND LOAD (FROM YOUR WORD FILE) =====
   useEffect(() => {
     async function loadAllBackend() {
       try {
@@ -203,7 +186,6 @@ export const StudentPortal: React.FC = () => {
         const { data: userData } = await supabase.from('users').select('level, current_semester, matric_no').eq('email', safeCurrentUser?.email || student.email).single();
         if (userData) { setStudentRealLevel({ level: userData.level || student.level, semester: userData.current_semester || 'First' }); if (userData.level && userData.level !== student.level) { student.level = userData.level; } }
         const myLevel = userData?.level || (student as any)?.level || 'ND1';
-        const mySem = userData?.current_semester || selectedSemester;
         const { data: assignmentsData } = await supabase.from('course_assignments').select('*');
         const assignmentsMap: any = {}; (assignmentsData || []).forEach((a: any) => { assignmentsMap[a.course_id] = a.lecturer_name; });
         const { data: coursesData } = await supabase.from('courses').select('*').order('course_code');
@@ -219,15 +201,12 @@ export const StudentPortal: React.FC = () => {
     }
     loadAllBackend();
   }, []);
-
-  // ===== CGPA / RESULTS CALC (FROM YOUR WORD FILE) =====
   const senate = useSenateRatification(selectedSession, selectedSemester);
   const isResultPublished = senate.approved;
   const studentMatricSafe = (student as any)?.matricNo || currentStudentMatric;
   const studentResults = allResults.filter((r) => r.matricNo === studentMatricSafe && r.semester === selectedSemester && r.session === selectedSession);
   const studentPayments = allPayments.filter((p) => p.matricOrFormNo === studentMatricSafe);
   const gpaData = (() => { try { return ApiService.calculateGPA(studentMatricSafe, selectedSemester, selectedSession); } catch { return { gpa: 0 } as any; } })();
-
   const calculateMyResult = (semester?: 'First' | 'Second') => {
     let filtered = resultComputation.filter((r: any) => r.matricNo === studentMatricSafe);
     if (semester) filtered = filtered.filter((r: any) => r.semester?.toUpperCase().startsWith(semester.toUpperCase().slice(0, 3)) || r.semester === semester);
@@ -238,7 +217,6 @@ export const StudentPortal: React.FC = () => {
   const myCGPAData = (() => { const c = calculateMyResult(); return { cgpa: c.gpa, classification: getClassOfDiploma(c.gpa) }; })();
   const displayName = (student?.fullName || safeCurrentUser?.fullName || 'Student').toString().toUpperCase();
   const displayMatric = student?.matricNo || currentStudentMatric;
-
   const downloadResultCSV = () => {
     const studentMatricSafe2 = (student as any)?.matricNo || currentStudentMatric;
     let csv = 'Course,CA,Exam,Total,Grade\n';
@@ -246,10 +224,8 @@ export const StudentPortal: React.FC = () => {
     const blob = new Blob([csv], { type: 'text/csv' }); const url = URL.createObjectURL(blob);
     const a = document.createElement('a'); a.href = url; a.download = `${studentMatricSafe2}_Result_${currentSessionPortal}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a);
   };
-
-  // ===== END OF BATCH 1 - PASTE BATCH 2 BELOW =====  return (
+  return (
     <div className="space-y-8">
-      {/* HEADER - WITH PROFILE PICTURE */}
       <div className="bg-gradient-to-r from-emerald-950 via-emerald-900 to-slate-900 text-white rounded-3xl p-6 sm:p-8 shadow-xl border-2 border-amber-400">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
           <div className="flex items-center gap-4">
@@ -261,7 +237,7 @@ export const StudentPortal: React.FC = () => {
             <div>
               <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300 bg-emerald-800 px-3 py-1 rounded-full">Student • {studentRealLevel.level} {studentRealLevel.semester} • {studentMatricSafe} • {isResultPublished ? '✅ Published' : '🔒 Awaiting Senate'} • CGPA {myCGPAData.cgpa.toFixed(2)} • Portal: {currentSessionPortal} • Courses: {supabaseCourses.length} Backend • Registered: {registeredCourses.length} • Backend: {backendRegistrations.length} {myCarryovers.length > 0 ? `• 🔴 Carryovers: ${myCarryovers.length}` : ''}</span>
               <h1 className="text-xl sm:text-2xl font-black uppercase mt-1.5">{displayName} - {currentSessionPortal} - {studentRealLevel.level} {studentRealLevel.semester}</h1>
-              <p className="text-xs text-emerald-200">Matric: <strong className="text-white">{displayMatric}</strong> • {student.program} • Level: {studentRealLevel.level} {studentRealLevel.semester} Semester (Promoted by Registrar Backend) • CGPA: {myCGPAData.cgpa.toFixed(2)} • {myCGPAData.classification.class} • Available: {availableCourses.length} for {studentRealLevel.level} {studentRealLevel.semester} - Session {currentSessionPortal} • Portal Session from Registrar</p>
+              <p className="text-xs text-emerald-200">Matric: <strong className="text-white">{displayMatric}</strong> • {student.program} • Level: {studentRealLevel.level} {studentRealLevel.semester} Semester • CGPA: {myCGPAData.cgpa.toFixed(2)} • {myCGPAData.classification.class} • Available: {availableCourses.length} for {studentRealLevel.level} {studentRealLevel.semester} - Session {currentSessionPortal}</p>
               <div className="flex gap-2 mt-2">
                 <button onClick={() => picInputRef.current?.click()} className="px-3 py-1 bg-amber-400 text-black rounded-lg text-[11px] font-black">{uploadingPic ? 'Uploading...' : profilePic ? '📷 Change My Picture' : '📷 Upload My Picture'}</button>
               </div>
@@ -278,9 +254,8 @@ export const StudentPortal: React.FC = () => {
           <span className="bg-emerald-700 px-2 py-1 rounded-full">📚 Courses: {supabaseCourses.length} from Registrar Backend</span>
           <span className="bg-blue-700 px-2 py-1 rounded-full">✅ Registered: {backendRegistrations.length} backend</span>
           <span className="bg-purple-700 px-2 py-1 rounded-full">🎓 Promotion: {studentRealLevel.level} {studentRealLevel.semester} - Auto from backend when Registrar promotes</span>
-          <span className="bg-amber-500 text-black px-2 py-1 rounded-full">🚀 Session: {currentSessionPortal} - Whole portal changes when Registrar runs new session</span>
+          <span className="bg-amber-500 text-black px-2 py-1 rounded-full">🚀 Session: {currentSessionPortal}</span>
         </div>
-        {/* TABS */}
         <div className="mt-4 pt-4 border-t border-emerald-800/80 flex flex-wrap gap-2 text-xs font-bold no-print">
           <button onClick={() => setActiveTab('courses')} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'courses' ? 'bg-amber-500 text-slate-950 ring-2 ring-white' : 'bg-emerald-900/80 text-emerald-100'}`}><BookOpen className="w-3.5 h-3.5" /><span>📚 Courses - {availableCourses.length} - {currentSessionPortal}</span></button>
           <button onClick={() => setActiveTab('results')} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'results' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-900/80 text-emerald-100'}`}><Award className="w-3.5 h-3.5" /><span>Results - {currentSessionPortal}</span></button>
@@ -291,8 +266,6 @@ export const StudentPortal: React.FC = () => {
           <button onClick={() => { setActiveTab('materials'); loadMaterials(); }} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'materials' ? 'bg-purple-600 text-white ring-2 ring-white' : 'bg-purple-900/80 text-purple-100'}`}><span>📄 Materials ({materials.length}) - {currentSessionPortal}</span></button>
         </div>
       </div>
-
-      {/* CARRYOVER BANNER */}
       {myCarryovers.length > 0 && (
         <div className="bg-red-50 border-2 border-red-400 rounded-3xl p-5 space-y-3">
           <h3 className="font-black text-red-900 text-base">🔴 MY CARRYOVERS - {myCarryovers.length} COURSE{myCarryovers.length > 1 ? 'S' : ''} - YOU MUST RE-REGISTER THESE</h3>
@@ -301,8 +274,6 @@ export const StudentPortal: React.FC = () => {
           ))}
         </div>
       )}
-
-      {/* COURSES */}
       {activeTab === 'courses' && (
         <div className="bg-white rounded-3xl border-2 p-5 space-y-3">
           <h3 className="font-black">📚 Available Courses - {studentRealLevel.level} {studentRealLevel.semester} - {currentSessionPortal}</h3>
@@ -312,8 +283,6 @@ export const StudentPortal: React.FC = () => {
           {availableCourses.length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No courses found for your level. Registrar will assign soon.</p>}
         </div>
       )}
-
-      {/* RESULTS */}
       {activeTab === 'results' && (
         <div className="bg-white rounded-3xl border-2 p-5 space-y-3">
           <div className="flex justify-between"><h3 className="font-black">📊 My Results - {currentSessionPortal}</h3><button onClick={downloadResultCSV} className="px-3 py-1.5 bg-blue-900 text-white rounded-xl text-xs font-bold">📥 Download CSV</button></div>
@@ -322,8 +291,6 @@ export const StudentPortal: React.FC = () => {
           {resultComputation.filter((r: any) => r.matricNo === studentMatricSafe).length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No results yet.</p>}
         </div>
       )}
-
-      {/* TRANSCRIPT */}
       {activeTab === 'transcript' && (
         <div className="bg-white rounded-3xl border-2 p-5">
           <h3 className="font-black">🎓 OFFICIAL ACADEMIC TRANSCRIPT</h3>
@@ -331,8 +298,6 @@ export const StudentPortal: React.FC = () => {
           <div className="mt-4"><button onClick={() => window.print()} className="bg-blue-900 text-white px-8 py-3 rounded font-bold">🖨️ PRINT OFFICIAL TRANSCRIPT (WITH GPA & CGPA)</button></div>
         </div>
       )}
-
-      {/* FEES */}
       {activeTab === 'fees' && (
         <div className="bg-white rounded-3xl border-2 p-5">
           <h3 className="font-black">💰 Fees - {currentSessionPortal}</h3>
@@ -340,8 +305,6 @@ export const StudentPortal: React.FC = () => {
           {studentPayments.length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No payment record yet.</p>}
         </div>
       )}
-
-      {/* ID CARD */}
       {activeTab === 'idcard' && (
         <div className="bg-white rounded-3xl border-2 p-5 text-center">
           <h3 className="font-black">🪪 Student ID Card</h3>
@@ -353,11 +316,7 @@ export const StudentPortal: React.FC = () => {
           </div>
         </div>
       )}
-
-      {/* CBT */}
       {activeTab === 'cbt' && <ApplicantDashboardCBT applicant={{ matricNo: currentStudentMatric, fullName: displayName }} />}
-
-      {/* MATERIALS - NEW */}
       {activeTab === 'materials' && (
         <div className="bg-white rounded-3xl border-2 border-purple-300 p-5 space-y-3">
           <div className="flex justify-between items-center">
