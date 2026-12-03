@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { getSupabase } from '../../lib/supabase';
 import jsPDF from 'jspdf';
 import { ApiService } from '../../services/api';
@@ -27,7 +27,7 @@ export const LecturerDashboard: React.FC = () => {
     questions: [{ id: Date.now().toString(), question_text: '', option_a: '', option_b: '', option_c: '', option_d: '', correct_option: 'A', marks: 10 }]
   });
 
-  // ===== NEW: MATERIALS + CBT RESULTS STATE =====
+  // MATERIALS
   const [materials, setMaterials] = useState<any[]>(() => { try { return JSON.parse(localStorage.getItem('lcns_course_materials') || '[]'); } catch { return []; } });
   const [matTitle, setMatTitle] = useState('');
   const [matCourse, setMatCourse] = useState('');
@@ -36,28 +36,20 @@ export const LecturerDashboard: React.FC = () => {
   const [cbtResults, setCbtResults] = useState<any[]>([]);
   const [selectedCbtExam, setSelectedCbtExam] = useState('');
 
+  // ===== NEW: LECTURER PROFILE PICTURE =====
+  const [profilePic, setProfilePic] = useState<string>(() => localStorage.getItem('lcns_lecturer_pic') || '');
+  const [uploadingPic, setUploadingPic] = useState(false);
+  const picInputRef = useRef<HTMLInputElement>(null);
+
   const getTitle = (c: any) => c.course_title || c.title || c.name || c.course_name || 'No Title';
   const getCode = (c: any) => c.course_code || c.code || c.course || '';
   const getUnit = (c: any) => c.credit_unit ?? c.unit ?? c.units ?? 2;
   const getLevel = (c: any) => c.level || 'ND1';
   const getSemester = (c: any) => c.semester || c.sem || 'First Semester';
-
-  const toWorkflowLevel = (lvl: string) => {
-    const m = lvl?.replace(/\s/g, '').match(/^(ND|HND)(\d)$/i);
-    return m ? `${m[1].toUpperCase()} ${m[2]}` : lvl;
-  };
-  const toWorkflowSemester = (sem: string) => {
-    return sem?.includes('Second') ? 'Second' : 'First';
-  };
   const getCourseInfo = (code: string) => {
     const c = myCourses.find((x: any) => getCode(x) === code);
-    return {
-      title: c ? getTitle(c) : code,
-      credit_unit: c ? getUnit(c) : 2,
-      department: (c as any)?.department || 'Nursing Sciences',
-    };
+    return { title: c ? getTitle(c) : code, credit_unit: c ? getUnit(c) : 2, department: (c as any)?.department || 'Nursing Sciences' };
   };
-
   const getCurrentUser = () => {
     const keys = ['lcns_erp_current_user', 'lcns-current-user', 'lcns_current_user', 'lcns_user', 'lcns_logged_in_user', 'user'];
     for (const k of keys) {
@@ -68,7 +60,6 @@ export const LecturerDashboard: React.FC = () => {
     return allUsers.find((u: any) => ['LECTURER', 'HOD'].includes(u.role)) || { fullName: 'Nurse Emmanuel Gbaorun', email: 'lecturer@lcns.edu.ng', id: 'lec-1', role: 'LECTURER' };
   };
 
-  // ===== FIXED LOAD - ASSIGN ONCE WORKS =====
   const load = async () => {
     try {
       const user = getCurrentUser();
@@ -77,6 +68,9 @@ export const LecturerDashboard: React.FC = () => {
       const myId = user?.id || '';
       const myName = (user?.fullName || user?.full_name || '').toLowerCase().trim();
       const sb = getSupabase();
+      // Load saved profile pic for this lecturer
+      const savedPic = localStorage.getItem(`lcns_pic_${myEmail}`) || localStorage.getItem('lcns_lecturer_pic') || (user as any)?.profile_pic || (user as any)?.photo || '';
+      if (savedPic) setProfilePic(savedPic);
 
       let display: any[] = [];
       const seen = new Set<string>();
@@ -84,40 +78,15 @@ export const LecturerDashboard: React.FC = () => {
         const code = getCode(c);
         if (!code || seen.has(code)) return;
         seen.add(code);
-        display.push({
-          id: c.id || code,
-          course_id: c.id || code,
-          assignment_id: c.assignment_id || c.id,
-          title: getTitle(c),
-          course_title: getTitle(c),
-          code,
-          course_code: code,
-          unit: getUnit(c),
-          credit_unit: getUnit(c),
-          level: getLevel(c),
-          semester: getSemester(c),
-          session: c.session || selectedSession || '2025/2026',
-          lecturer_email: user.email,
-          lecturer_name: user.fullName || user.full_name,
-        });
+        display.push({ id: c.id || code, course_id: c.id || code, assignment_id: c.assignment_id || c.id, title: getTitle(c), course_title: getTitle(c), code, course_code: code, unit: getUnit(c), credit_unit: getUnit(c), level: getLevel(c), semester: getSemester(c), session: c.session || selectedSession || '2025/2026', lecturer_email: user.email, lecturer_name: user.fullName || user.full_name });
       };
-
       if (sb && myEmail) {
         try {
           const { data, error } = await sb.from('courses').select('*');
-          if (!error && data) {
-            data.forEach((c: any) => {
-              const lecEmail = (c.lecturer_email || '').toLowerCase().trim();
-              if (lecEmail === myEmail) pushCourse(c);
-            });
-          }
-          if (display.length === 0) {
-            const { data: data2 } = await sb.from('courses').select('*').eq('lecturer_email', myEmail);
-            if (data2) data2.forEach(pushCourse);
-          }
+          if (!error && data) data.forEach((c: any) => { if ((c.lecturer_email || '').toLowerCase().trim() === myEmail) pushCourse(c); });
+          if (display.length === 0) { const { data: data2 } = await sb.from('courses').select('*').eq('lecturer_email', myEmail); if (data2) data2.forEach(pushCourse); }
         } catch (e) { console.log('courses load failed', e); }
       }
-
       if (sb && myEmail && display.length === 0) {
         try {
           const { data: assigns } = await sb.from('course_assignments').select('*');
@@ -126,389 +95,229 @@ export const LecturerDashboard: React.FC = () => {
             const { data: allCourses } = await sb.from('courses').select('*');
             for (const a of mine) {
               const full = (allCourses || []).find((c: any) => c.id === a.course_id || c.course_code === a.course_code);
-              pushCourse({
-                id: full?.id || a.course_id || a.course_code,
-                course_code: a.course_code || full?.course_code,
-                course_title: full?.course_title || a.course_code,
-                title: full?.course_title || a.course_code,
-                credit_unit: full?.credit_unit ?? 2,
-                level: a.level || full?.level || 'ND1',
-                semester: a.semester || full?.semester || 'First Semester',
-                session: a.session || '2025/2026',
-                assignment_id: a.id,
-              });
+              pushCourse({ id: full?.id || a.course_id || a.course_code, course_code: a.course_code || full?.course_code, course_title: full?.course_title || a.course_code, title: full?.course_title || a.course_code, credit_unit: full?.credit_unit ?? 2, level: a.level || full?.level || 'ND1', semester: a.semester || full?.semester || 'First Semester', session: a.session || '2025/2026', assignment_id: a.id });
             }
           }
         } catch (e) { console.log('assignments load failed', e); }
       }
-
       if (display.length === 0) {
         try {
           if (user?.id) {
             const assigned = await ApiService.getLecturerCourses(user.id);
-            if (assigned && assigned.length > 0) {
-              assigned.forEach((a: any) => {
-                const course = a.courses || a.course || {};
-                pushCourse({
-                  id: a.course_id || course.id || a.id,
-                  course_code: course.course_code || course.code || a.course_code || '',
-                  course_title: course.course_title || course.title || 'No Title',
-                  credit_unit: course.credit_unit ?? course.unit ?? 2,
-                  level: course.level || a.level || 'ND1',
-                  semester: course.semester || a.semester || 'First Semester',
-                  session: a.session || '2025/2026',
-                  assignment_id: a.id,
-                });
-              });
-            }
+            if (assigned && assigned.length > 0) assigned.forEach((a: any) => {
+              const course = a.courses || a.course || {};
+              pushCourse({ id: a.course_id || course.id || a.id, course_code: course.course_code || course.code || a.course_code || '', course_title: course.course_title || course.title || 'No Title', credit_unit: course.credit_unit ?? course.unit ?? 2, level: course.level || a.level || 'ND1', semester: course.semester || a.semester || 'First Semester', session: a.session || '2025/2026', assignment_id: a.id });
+            });
           }
         } catch (e) { console.log('ApiService lecturer courses failed', e); }
       }
-
       if (display.length === 0) {
         const localMap = JSON.parse(localStorage.getItem('lcns_lecturer_courses') || '[]');
         const allCourses = JSON.parse(localStorage.getItem('lcns_courses') || '[]');
-        const mineLocal = localMap.filter((m: any) => {
-          const em = (m.lecturer_email || '').toLowerCase();
-          const nm = (m.lecturer_name || m.lecturer || '').toLowerCase();
-          return em === myEmail || m.lecturer_email === myId || m.lecturer_id === myId || nm === myName;
-        });
+        const mineLocal = localMap.filter((m: any) => { const em = (m.lecturer_email || '').toLowerCase(); const nm = (m.lecturer_name || m.lecturer || '').toLowerCase(); return em === myEmail || m.lecturer_email === myId || m.lecturer_id === myId || nm === myName; });
         mineLocal.forEach((m: any) => {
           const full = allCourses.find((c: any) => (c.course_code === m.course_code || c.code === m.course_code || c.id === m.course_id));
-          pushCourse({
-            id: m.course_id || m.course_code,
-            course_code: m.course_code || m.course,
-            course_title: m.title || full?.course_title || full?.title || m.course_code,
-            credit_unit: full?.credit_unit ?? full?.unit ?? m.credit_unit ?? 2,
-            level: m.level || full?.level || 'ND1',
-            semester: m.semester || full?.semester || 'First Semester',
-            session: m.session || '2025/2026',
-          });
+          pushCourse({ id: m.course_id || m.course_code, course_code: m.course_code || m.course, course_title: m.title || full?.course_title || full?.title || m.course_code, credit_unit: full?.credit_unit ?? full?.unit ?? m.credit_unit ?? 2, level: m.level || full?.level || 'ND1', semester: m.semester || full?.semester || 'First Semester', session: m.session || '2025/2026' });
         });
       }
-
       setMyCourses(display);
-      if (display.length > 0 && !selectedCourse) {
-        setSelectedCourse(getCode(display[0]));
-        setSelectedLevel(getLevel(display[0]));
-        setSelectedSemester(getSemester(display[0]).includes('Second') ? 'Second Semester' : 'First Semester');
-      }
-      if (display.length === 0) setStatus('No courses assigned yet - Ask Registrar to assign again from his Assign tab. Then tap REFRESH below.');
-      else setStatus(null);
-      const res = JSON.parse(localStorage.getItem('lcns_scores') || '[]');
-      setResults(res);
+      if (display.length > 0 && !selectedCourse) { setSelectedCourse(getCode(display[0])); setSelectedLevel(getLevel(display[0])); setSelectedSemester(getSemester(display[0]).includes('Second') ? 'Second Semester' : 'First Semester'); }
+      if (display.length === 0) setStatus('No courses assigned yet - Ask Registrar to assign again from his Assign tab. Then tap REFRESH below.'); else setStatus(null);
+      setResults(JSON.parse(localStorage.getItem('lcns_scores') || '[]'));
       setCbtExams(JSON.parse(localStorage.getItem('lcns_cbt_exams') || '[]'));
       setCbtAttempts(JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]'));
-      // Load materials + CBT results quietly
       loadMaterialsForUser(user);
       loadCbtResultsForUser(user);
     } catch (e) { console.log(e); }
   };
 
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    setStatus('Refreshing from Registrar...');
-    await load();
-    setRefreshing(false);
-    setStatus('Refreshed! If Registrar assigned you, you will see it now.');
-    setTimeout(() => setStatus(null), 4000);
-  };
+  const handleRefresh = async () => { setRefreshing(true); setStatus('Refreshing from Registrar...'); await load(); setRefreshing(false); setStatus('Refreshed! If Registrar assigned you, you will see it now.'); setTimeout(() => setStatus(null), 4000); };
+  useEffect(() => { load(); const h = () => load(); window.addEventListener('lcns_storage_update', h); const iv = setInterval(() => load(), 10000); return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); }; }, []);
 
-  useEffect(() => {
-    load();
-    const h = () => load();
-    window.addEventListener('lcns_storage_update', h);
-    const iv = setInterval(() => load(), 10000);
-    return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); };
-  }, []);
-
-  // ===== MATERIALS: LOAD / UPLOAD / DELETE =====
-  const loadMaterialsForUser = async (userOverride?: any) => {
-    const user = userOverride || currentUser;
-    const myEmail = (user?.email || '').toLowerCase();
-    const sb = getSupabase();
-    if (sb) {
-      try {
-        const { data } = await sb.from('course_materials').select('*').order('created_at', { ascending: false });
-        if (data && data.length > 0) {
-          setMaterials(data.filter((m: any) => (m.lecturer_email || '').toLowerCase() === myEmail));
-          return;
-        }
-      } catch {}
-    }
-    const local = JSON.parse(localStorage.getItem('lcns_course_materials') || '[]');
-    setMaterials(local.filter((m: any) => (m.lecturer_email || '').toLowerCase() === myEmail));
-  };
-
-  const loadMaterials = () => loadMaterialsForUser();
-
-  const uploadMaterial = async () => {
-    if (!matTitle || !matCourse || !matFile) { setStatus('Fill Title, Course and choose PDF file'); return; }
-    if (matFile.type !== 'application/pdf' && !matFile.name.toLowerCase().endsWith('.pdf')) { setStatus('Only PDF files allowed'); return; }
-    setUploading(true);
+  // ===== PROFILE PICTURE: UPLOAD / REMOVE =====
+  const handleProfilePicChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]; if (!file) return;
+    if (!file.type.startsWith('image/')) { setStatus('Please choose an image file (JPG/PNG)'); return; }
+    if (file.size > 5 * 1024 * 1024) { setStatus('Image too big. Max 5MB'); return; }
+    setUploadingPic(true);
     try {
       const sb = getSupabase();
-      let fileUrl = '';
-      let storageName = '';
+      let url = '';
+      let sbOk = false;
       if (sb) {
-        storageName = `${matCourse}_${Date.now()}_${matFile.name.replace(/\s/g, '_')}`;
-        const { error: upErr } = await sb.storage.from('course_materials').upload(storageName, matFile);
-        if (upErr) throw upErr;
-        const { data: pub } = sb.storage.from('course_materials').getPublicUrl(storageName);
-        fileUrl = pub.publicUrl;
-      } else {
-        fileUrl = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(matFile); });
+        try {
+          const name = `${(currentUser?.email || 'lecturer').replace(/[^a-z0-9]/gi, '_')}_${Date.now()}_${file.name.replace(/\s/g, '_')}`;
+          const { error } = await sb.storage.from('lecturer_pics').upload(name, file);
+          if (!error) { const { data: pub } = sb.storage.from('lecturer_pics').getPublicUrl(name); url = pub.publicUrl; sbOk = true; }
+        } catch (err) { console.log('pic supabase failed, fallback local', err); }
       }
-      const newMat = {
-        id: `MAT-${Date.now()}`, course_code: matCourse,
-        course_title: getCourseInfo(matCourse).title, title: matTitle,
-        file_name: storageName || matFile.name, file_url: fileUrl, file_size: matFile.size,
-        lecturer_email: currentUser?.email, lecturer_name: currentUser?.fullName || currentUser?.email,
-        level: selectedLevel, session: selectedSession, semester: selectedSemester,
-        created_at: new Date().toISOString()
-      };
-      if (sb) { try { await sb.from('course_materials').insert(newMat); } catch (e) { console.log(e); } }
-      const allLocal = JSON.parse(localStorage.getItem('lcns_course_materials') || '[]');
-      allLocal.unshift(newMat);
-      localStorage.setItem('lcns_course_materials', JSON.stringify(allLocal));
-      setMaterials([newMat, ...materials]);
-      setMatTitle(''); setMatFile(null);
-      const inp = document.getElementById('mat-file-input') as HTMLInputElement | null; if (inp) inp.value = '';
-      setStatus(`✅ PDF Uploaded! Students can now download "${matTitle}" for ${matCourse}`);
+      if (!sbOk) url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(file); });
+      setProfilePic(url);
+      const emailKey = (currentUser?.email || '').toLowerCase();
+      localStorage.setItem('lcns_lecturer_pic', url);
+      if (emailKey) localStorage.setItem(`lcns_pic_${emailKey}`, url);
+      // Also save inside user object so it shows everywhere
+      const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
+      const updatedUsers = allUsers.map((u: any) => u.email === currentUser?.email ? { ...u, profile_pic: url, photo: url } : u);
+      localStorage.setItem('lcns_users', JSON.stringify(updatedUsers));
+      // Update current user keys
+      ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user'].forEach(k => {
+        const v = localStorage.getItem(k); if (v) { try { const p = JSON.parse(v); if (p.email === currentUser?.email) localStorage.setItem(k, JSON.stringify({ ...p, profile_pic: url, photo: url })); } catch {} }
+      });
+      setStatus('✅ Profile picture updated!');
       window.dispatchEvent(new Event('lcns_storage_update'));
-      setTimeout(() => setStatus(null), 5000);
+      setTimeout(() => setStatus(null), 4000);
+    } catch (err: any) { setStatus('Upload failed: ' + err.message); }
+    setUploadingPic(false);
+    if (picInputRef.current) picInputRef.current.value = '';
+  };
+  const removeProfilePic = () => {
+    if (!confirm('Remove profile picture?')) return;
+    setProfilePic('');
+    localStorage.removeItem('lcns_lecturer_pic');
+    if (currentUser?.email) localStorage.removeItem(`lcns_pic_${(currentUser.email).toLowerCase()}`);
+    setStatus('Profile picture removed');
+  };
+
+  // ===== MATERIALS =====
+  const loadMaterialsForUser = async (userOverride?: any) => {
+    const user = userOverride || currentUser; const myEmail = (user?.email || '').toLowerCase(); const sb = getSupabase();
+    if (sb) { try { const { data } = await sb.from('course_materials').select('*').order('created_at', { ascending: false }); if (data && data.length > 0) { setMaterials(data.filter((m: any) => (m.lecturer_email || '').toLowerCase() === myEmail)); return; } } catch {} }
+    setMaterials(JSON.parse(localStorage.getItem('lcns_course_materials') || '[]').filter((m: any) => (m.lecturer_email || '').toLowerCase() === myEmail));
+  };
+  const loadMaterials = () => loadMaterialsForUser();
+  const uploadMaterial = async () => {
+    if (!matTitle || !matCourse || !matFile) { setStatus('Fill Title, Course and choose PDF file'); return; }
+    if (!matFile.name.toLowerCase().endsWith('.pdf')) { setStatus('Only PDF files allowed'); return; }
+    if (matFile.size > 15 * 1024 * 1024) { setStatus('PDF too big. Max 15MB'); return; }
+    setUploading(true);
+    try {
+      const sb = getSupabase(); let fileUrl = ''; let storageName = matFile.name; let sbOk = false;
+      if (sb) {
+        try {
+          storageName = `${matCourse}_${Date.now()}_${matFile.name.replace(/\s/g, '_')}`;
+          const { error: upErr } = await sb.storage.from('course_materials').upload(storageName, matFile);
+          if (!upErr) { const { data: pub } = sb.storage.from('course_materials').getPublicUrl(storageName); fileUrl = pub.publicUrl; sbOk = true; }
+        } catch (e) { console.log('Supabase storage failed, fallback', e); }
+      }
+      if (!sbOk) { fileUrl = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(matFile); }); storageName = matFile.name; }
+      const newMat = { id: `MAT-${Date.now()}`, course_code: matCourse, course_title: getCourseInfo(matCourse).title, title: matTitle, file_name: storageName, file_url: fileUrl, file_size: matFile.size, lecturer_email: currentUser?.email, lecturer_name: currentUser?.fullName || currentUser?.email, level: selectedLevel, session: selectedSession, semester: selectedSemester, created_at: new Date().toISOString() };
+      if (sb && sbOk) { try { await sb.from('course_materials').insert(newMat); } catch {} }
+      const allLocal = JSON.parse(localStorage.getItem('lcns_course_materials') || '[]'); allLocal.unshift(newMat); localStorage.setItem('lcns_course_materials', JSON.stringify(allLocal));
+      setMaterials([newMat, ...materials]); setMatTitle(''); setMatCourse(''); setMatFile(null);
+      const inp = document.getElementById('mat-file-input') as HTMLInputElement | null; if (inp) inp.value = '';
+      setStatus(`✅ PDF Uploaded! Students can now download "${matTitle}" for ${matCourse}`); window.dispatchEvent(new Event('lcns_storage_update')); setTimeout(() => setStatus(null), 5000);
     } catch (e: any) { setStatus('Upload failed: ' + e.message); }
     setUploading(false);
   };
-
   const deleteMaterial = async (id: string, fileName?: string) => {
     if (!confirm('Delete this material? Students will no longer see it.')) return;
-    const sb = getSupabase();
-    if (sb && fileName) { try { await sb.storage.from('course_materials').remove([fileName]); } catch {} }
-    if (sb) { try { await sb.from('course_materials').delete().eq('id', id); } catch {} }
-    const upd = materials.filter((m: any) => m.id !== id);
-    setMaterials(upd);
-    const allLocal = JSON.parse(localStorage.getItem('lcns_course_materials') || '[]').filter((m: any) => m.id !== id);
-    localStorage.setItem('lcns_course_materials', JSON.stringify(allLocal));
-    setStatus('Material deleted');
-    window.dispatchEvent(new Event('lcns_storage_update'));
+    const sb = getSupabase(); if (sb && fileName) { try { await sb.storage.from('course_materials').remove([fileName]); } catch {} } if (sb) { try { await sb.from('course_materials').delete().eq('id', id); } catch {} }
+    setMaterials(materials.filter((m: any) => m.id !== id)); localStorage.setItem('lcns_course_materials', JSON.stringify(JSON.parse(localStorage.getItem('lcns_course_materials') || '[]').filter((m: any) => m.id !== id))); setStatus('Material deleted'); window.dispatchEvent(new Event('lcns_storage_update'));
   };
 
-  // ===== CBT RESULTS: MASTER SCORES =====
+  // ===== CBT RESULTS =====
   const loadCbtResultsForUser = async (userOverride?: any) => {
-    const user = userOverride || currentUser;
-    const myEmail = (user?.email || '').toLowerCase();
-    let local: any[] = JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]');
-    const sb = getSupabase();
-    if (sb) {
-      try {
-        const { data } = await sb.from('cbt_attempts').select('*').order('submitted_at', { ascending: false });
-        if (data && data.length > 0) local = [...data, ...local];
-      } catch {}
-    }
-    const allExams = JSON.parse(localStorage.getItem('lcns_cbt_exams') || '[]');
-    const myExamIds = allExams.filter((e: any) => (e.lecturer_email || '').toLowerCase() === myEmail).map((e: any) => e.id);
-    const myExamTitles = allExams.filter((e: any) => (e.lecturer_email || '').toLowerCase() === myEmail).map((e: any) => e.title);
-    const myCourseCodes = myCourses.map((c: any) => getCode(c));
-    const mine = local.filter((a: any) =>
-      myExamIds.includes(a.exam_id) || myExamIds.includes(a.examId) ||
-      myExamTitles.includes(a.exam_title) || myExamTitles.includes(a.examTitle) ||
-      (a.course_code && myCourseCodes.includes(a.course_code))
-    );
-    // Deduplicate by student+exam
-    const seen = new Set(); const dedup: any[] = [];
-    for (const r of mine) { const k = `${r.exam_id || r.examId}-${r.student_email}`; if (!seen.has(k)) { seen.add(k); dedup.push(r); } }
-    setCbtResults(dedup);
-    setCbtAttempts(local);
+    const user = userOverride || currentUser; const myEmail = (user?.email || '').toLowerCase(); let local: any[] = JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]'); const sb = getSupabase();
+    if (sb) { try { const { data } = await sb.from('cbt_attempts').select('*').order('submitted_at', { ascending: false }); if (data && data.length > 0) local = [...data, ...local]; } catch {} }
+    const allExams = JSON.parse(localStorage.getItem('lcns_cbt_exams') || '[]'); const myExamIds = allExams.filter((e: any) => (e.lecturer_email || '').toLowerCase() === myEmail).map((e: any) => e.id); const myExamTitles = allExams.filter((e: any) => (e.lecturer_email || '').toLowerCase() === myEmail).map((e: any) => e.title); const myCourseCodes = myCourses.map((c: any) => getCode(c));
+    const mine = local.filter((a: any) => myExamIds.includes(a.exam_id) || myExamIds.includes(a.examId) || myExamTitles.includes(a.exam_title) || myExamTitles.includes(a.examTitle) || (a.course_code && myCourseCodes.includes(a.course_code)));
+    const seen = new Set(); const dedup: any[] = []; for (const r of mine) { const k = `${r.exam_id || r.examId}-${r.student_email}`; if (!seen.has(k)) { seen.add(k); dedup.push(r); } }
+    setCbtResults(dedup); setCbtAttempts(local);
   };
-
   const loadCbtResults = () => loadCbtResultsForUser();
-
-  const getFilteredCbtResults = () => {
-    return cbtResults.filter((r: any) => !selectedCbtExam || r.exam_id === selectedCbtExam || r.examId === selectedCbtExam);
-  };
-
+  const getFilteredCbtResults = () => cbtResults.filter((r: any) => !selectedCbtExam || r.exam_id === selectedCbtExam || r.examId === selectedCbtExam);
   const downloadCbtMasterPDF = () => {
-    const filtered = getFilteredCbtResults();
-    if (filtered.length === 0) { setStatus('No submissions yet for this exam'); return; }
-    const exam = cbtExams.find((e: any) => e.id === selectedCbtExam) || { title: 'CBT Exam', course_code: filtered[0].course_code || filtered[0].courseCode };
-    const doc = new jsPDF('l', 'mm', 'a4');
-    doc.setFontSize(16); doc.setFont('helvetica', 'bold'); doc.text('COLLEGE OF NURSING SCIENCES, GBOKO', 148, 15, { align: 'center' });
-    doc.setFontSize(12); doc.text(`CBT MASTER SCORE SHEET - ${exam.title} (${exam.course_code})`, 148, 22, { align: 'center' });
-    doc.setFontSize(10); doc.setFont('helvetica', 'normal');
-    doc.text(`Lecturer: ${currentUser?.fullName || currentUser?.email} | Session: ${selectedSession} | Total: ${filtered.length}`, 15, 30);
-    let y = 40; doc.setFont('helvetica', 'bold');
-    doc.text('S/N', 10, y); doc.text('Matric No', 20, y); doc.text('Student Name', 55, y); doc.text('Score', 135, y); doc.text('Total', 155, y); doc.text('Grade', 175, y); doc.text('Status', 195, y); doc.text('Date', 220, y);
-    doc.setFont('helvetica', 'normal'); y += 7;
-    filtered.forEach((r: any, i: number) => {
-      if (y > 190) { doc.addPage(); y = 20; }
-      const score = r.score ?? r.total_score ?? 0; const total = r.total_marks ?? r.total ?? 100;
-      const pct = total > 0 ? Math.round((score / total) * 100) : 0;
-      doc.text(`${i + 1}`, 10, y); doc.text(`${r.matric_number || r.matricNo || '-'}`, 20, y);
-      doc.text(`${(r.student_name || r.studentName || r.student_email || '').substring(0, 35)}`, 55, y);
-      doc.text(`${score}`, 135, y); doc.text(`${total}`, 155, y); doc.text(`${getGrade(pct)}`, 175, y);
-      doc.text(`${pct >= 40 ? 'PASS' : 'FAIL'}`, 195, y); doc.text(`${new Date(r.submitted_at || r.created_at || Date.now()).toLocaleDateString()}`, 220, y);
-      y += 6;
-    });
+    const filtered = getFilteredCbtResults(); if (filtered.length === 0) { setStatus('No submissions yet for this exam'); return; }
+    const exam = cbtExams.find((e: any) => e.id === selectedCbtExam) || { title: 'CBT Exam', course_code: filtered[0].course_code }; const doc = new jsPDF('l', 'mm', 'a4');
+    doc.setFontSize(16); doc.setFont('helvetica', 'bold'); doc.text('COLLEGE OF NURSING SCIENCES, GBOKO', 148, 15, { align: 'center' }); doc.setFontSize(12); doc.text(`CBT MASTER SCORE SHEET - ${exam.title} (${exam.course_code})`, 148, 22, { align: 'center' }); doc.setFontSize(10); doc.setFont('helvetica', 'normal'); doc.text(`Lecturer: ${currentUser?.fullName || currentUser?.email} | Session: ${selectedSession} | Total: ${filtered.length}`, 15, 30);
+    let y = 40; doc.setFont('helvetica', 'bold'); doc.text('S/N', 10, y); doc.text('Matric No', 20, y); doc.text('Student Name', 55, y); doc.text('Score', 135, y); doc.text('Total', 155, y); doc.text('Grade', 175, y); doc.text('Status', 195, y); doc.text('Date', 220, y); doc.setFont('helvetica', 'normal'); y += 7;
+    filtered.forEach((r: any, i: number) => { if (y > 190) { doc.addPage(); y = 20; } const score = r.score ?? r.total_score ?? 0; const total = r.total_marks ?? r.total ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0; doc.text(`${i + 1}`, 10, y); doc.text(`${r.matric_number || r.matricNo || '-'}`, 20, y); doc.text(`${(r.student_name || r.studentName || r.student_email || '').substring(0, 35)}`, 55, y); doc.text(`${score}`, 135, y); doc.text(`${total}`, 155, y); doc.text(`${getGrade(pct)}`, 175, y); doc.text(`${pct >= 40 ? 'PASS' : 'FAIL'}`, 195, y); doc.text(`${new Date(r.submitted_at || r.created_at || Date.now()).toLocaleDateString()}`, 220, y); y += 6; });
     doc.save(`CBT_Master_${exam.course_code}_${exam.title}.pdf`);
   };
-
   const downloadCbtMasterCSV = () => {
-    const filtered = getFilteredCbtResults();
-    if (filtered.length === 0) { setStatus('No submissions yet'); return; }
+    const filtered = getFilteredCbtResults(); if (filtered.length === 0) { setStatus('No submissions yet'); return; }
     let csv = 'S/N,Matric No,Student Name,Email,Course,Exam,Score,Total,Percentage,Grade,Status,Submitted At\n';
-    filtered.forEach((r: any, i: number) => {
-      const score = r.score ?? 0; const total = r.total_marks ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0;
-      csv += `${i + 1},"${r.matric_number || r.matricNo || ''}","${r.student_name || r.studentName || ''}","${r.student_email || ''}","${r.course_code || ''}","${r.exam_title || r.examTitle || ''}",${score},${total},${pct}%,${getGrade(pct)},${pct >= 40 ? 'PASS' : 'FAIL'},"${r.submitted_at || ''}"\n`;
-    });
-    const blob = new Blob([csv], { type: 'text/csv' }); const url = URL.createObjectURL(blob);
-    const a = document.createElement('a'); a.href = url; a.download = `CBT_Master_${selectedCbtExam || 'All'}.csv`; a.click();
-    URL.revokeObjectURL(url);
+    filtered.forEach((r: any, i: number) => { const score = r.score ?? 0; const total = r.total_marks ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0; csv += `${i + 1},"${r.matric_number || r.matricNo || ''}","${r.student_name || r.studentName || ''}","${r.student_email || ''}","${r.course_code || ''}","${r.exam_title || r.examTitle || ''}",${score},${total},${pct}%,${getGrade(pct)},${pct >= 40 ? 'PASS' : 'FAIL'},"${r.submitted_at || ''}"\n`; });
+    const blob = new Blob([csv], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `CBT_Master_${selectedCbtExam || 'All'}.csv`; a.click(); URL.revokeObjectURL(url);
   };
 
   const loadStudentsOfferingCourse = async () => {
     if (!selectedCourse) { setStatus('Select course'); return; }
     try {
-      const sb = getSupabase();
-      let registeredMatrics: string[] = [];
-      if (sb) {
-        const { data: regs } = await sb.from('course_registrations').select('matric_no').eq('course_code', selectedCourse).eq('session', selectedSession).eq('semester', selectedSemester);
-        if (regs && regs.length > 0) registeredMatrics = regs.map((r: any) => r.matric_no);
-      }
-      if (registeredMatrics.length === 0) {
-        const localRegs = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]').filter((r: any) => r.course_code === selectedCourse && r.session === selectedSession && r.semester === selectedSemester);
-        if (localRegs.length > 0) registeredMatrics = localRegs.map((r: any) => r.matric_no);
-      }
+      const sb = getSupabase(); let registeredMatrics: string[] = [];
+      if (sb) { const { data: regs } = await sb.from('course_registrations').select('matric_no').eq('course_code', selectedCourse).eq('session', selectedSession).eq('semester', selectedSemester); if (regs && regs.length > 0) registeredMatrics = regs.map((r: any) => r.matric_no); }
+      if (registeredMatrics.length === 0) { const localRegs = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]').filter((r: any) => r.course_code === selectedCourse && r.session === selectedSession && r.semester === selectedSemester); if (localRegs.length > 0) registeredMatrics = localRegs.map((r: any) => r.matric_no); }
       let filtered: any[] = [];
       if (registeredMatrics.length > 0) {
         const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
-        filtered = allUsers.filter((u: any) => registeredMatrics.includes(u.matricNumber || u.matric_number || u.matric_no) && (u.role === 'STUDENT')).map((u: any) => ({
-          matricNo: u.matricNumber || u.matric_number || u.matricNo || u.id,
-          fullName: u.fullName || u.name || u.email,
-          email: u.email,
-          sex: u.sex || u.gender || '',
-          level: u.level || selectedLevel,
-          assessment: 0, exam: 0, total: 0
-        }));
+        filtered = allUsers.filter((u: any) => registeredMatrics.includes(u.matricNumber || u.matric_number || u.matric_no) && (u.role === 'STUDENT')).map((u: any) => ({ matricNo: u.matricNumber || u.matric_number || u.matricNo || u.id, fullName: u.fullName || u.name || u.email, email: u.email, sex: u.sex || u.gender || '', level: u.level || selectedLevel, assessment: 0, exam: 0, total: 0 }));
         setStatus(`✅ Loaded ${filtered.length} students WHO REGISTERED ${selectedCourse} - ${selectedLevel} - ${selectedSession} - ${selectedSemester}`);
       } else {
         const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
-        filtered = allUsers.filter((u: any) => (u.role === 'STUDENT') && (u.level === selectedLevel)).map((u: any) => ({
-          matricNo: u.matricNumber || u.matric_number || u.matricNo || u.id,
-          fullName: u.fullName || u.name || u.email,
-          email: u.email, sex: u.sex || '', level: u.level || selectedLevel, assessment: 0, exam: 0, total: 0
-        }));
+        filtered = allUsers.filter((u: any) => (u.role === 'STUDENT') && (u.level === selectedLevel)).map((u: any) => ({ matricNo: u.matricNumber || u.matric_number || u.matricNo || u.id, fullName: u.fullName || u.name || u.email, email: u.email, sex: u.sex || '', level: u.level || selectedLevel, assessment: 0, exam: 0, total: 0 }));
         setStatus(`⚠️ No registration record found for ${selectedCourse} - Showing all ${selectedLevel} students (${filtered.length}) as fallback`);
       }
       const existing = results.filter((r: any) => r.course_code === selectedCourse && r.level === selectedLevel && r.session === selectedSession && r.semester === selectedSemester);
-      const merged = filtered.map((s: any) => {
-        const ex = existing.find((e: any) => e.student_email === s.email || e.matric_number === s.matricNo);
-        if (ex) return { ...s, assessment: ex.assessment, exam: ex.exam, total: ex.total };
-        return s;
-      });
-      setStudentsList(merged);
-      setScores(merged);
+      setStudentsList(filtered.map((s: any) => { const ex = existing.find((e: any) => e.student_email === s.email || e.matric_number === s.matricNo); if (ex) return { ...s, assessment: ex.assessment, exam: ex.exam, total: ex.total }; return s; }));
+      setScores(filtered.map((s: any) => { const ex = existing.find((e: any) => e.student_email === s.email || e.matric_number === s.matricNo); if (ex) return { ...s, assessment: ex.assessment, exam: ex.exam, total: ex.total }; return s; }));
       setTimeout(() => setStatus(null), 8000);
     } catch (e: any) { setStatus('Load failed: ' + e.message); }
   };
-
-  const updateScore = (idx: number, field: 'assessment' | 'exam', val: number) => {
-    if (field === 'assessment' && (val < 0 || val > 40)) return;
-    if (field === 'exam' && (val < 0 || val > 60)) return;
-    const up = [...scores];
-    const total = field === 'assessment' ? val + up[idx].exam : up[idx].assessment + val;
-    up[idx] = { ...up[idx], [field]: val, total };
-    setScores(up);
-  };
+  const updateScore = (idx: number, field: 'assessment' | 'exam', val: number) => { if (field === 'assessment' && (val < 0 || val > 40)) return; if (field === 'exam' && (val < 0 || val > 60)) return; const up = [...scores]; const total = field === 'assessment' ? val + up[idx].exam : up[idx].assessment + val; up[idx] = { ...up[idx], [field]: val, total }; setScores(up); };
   const getGrade = (t: number) => { if (t >= 70) return 'A'; if (t >= 60) return 'B'; if (t >= 50) return 'C'; if (t >= 40) return 'D'; if (t >= 30) return 'E'; return 'F'; };
-
   const submitAllScores = async () => {
     if (scores.length === 0) { setStatus('No students loaded'); return; }
     try {
-      const toSave = scores.map(s => ({
-        id: `${selectedCourse}-${s.email}-${selectedLevel}-${selectedSession}-${selectedSemester}-${Date.now()}`.replace(/\s/g, ''),
-        course_code: selectedCourse, course_title: myCourses.find((c: any) => getCode(c) === selectedCourse)?.title || selectedCourse,
-        level: selectedLevel, session: selectedSession, semester: selectedSemester,
-        student_email: s.email, student_name: s.fullName, matric_number: s.matricNo,
-        assessment: s.assessment, exam: s.exam, total: s.total, grade: getGrade(s.total),
-        lecturer_email: currentUser?.email, lecturer_name: currentUser?.fullName || currentUser?.email,
-        submitted_at: new Date().toISOString(), status: 'submitted'
-      }));
-      const existingAll = JSON.parse(localStorage.getItem('lcns_scores') || '[]');
-      const filtered = existingAll.filter((x: any) => !(x.course_code === selectedCourse && x.level === selectedLevel && x.session === selectedSession && x.semester === selectedSemester));
-      const newAll = [...filtered, ...toSave];
-      localStorage.setItem('lcns_scores', JSON.stringify(newAll));
-      setResults(newAll);
-      const sb = getSupabase();
-      if (sb) { try { await sb.from('student_scores').delete().eq('course_code', selectedCourse).eq('level', selectedLevel).eq('session', selectedSession).eq('semester', selectedSemester); const { error } = await sb.from('student_scores').insert(toSave); if (error) console.warn(error); } catch (e) { console.log(e); } }
-      setSaved(true);
-      setStatus(`✅ SUBMITTED ONLINE! ${scores.length} students - Course ${selectedCourse} - ${selectedSession}`);
-      setTimeout(() => { setSaved(false); setStatus(null); }, 6000);
-      window.dispatchEvent(new Event('lcns_storage_update'));
+      const toSave = scores.map(s => ({ id: `${selectedCourse}-${s.email}-${selectedLevel}-${selectedSession}-${selectedSemester}-${Date.now()}`.replace(/\s/g, ''), course_code: selectedCourse, course_title: myCourses.find((c: any) => getCode(c) === selectedCourse)?.title || selectedCourse, level: selectedLevel, session: selectedSession, semester: selectedSemester, student_email: s.email, student_name: s.fullName, matric_number: s.matricNo, assessment: s.assessment, exam: s.exam, total: s.total, grade: getGrade(s.total), lecturer_email: currentUser?.email, lecturer_name: currentUser?.fullName || currentUser?.email, submitted_at: new Date().toISOString(), status: 'submitted' }));
+      const existingAll = JSON.parse(localStorage.getItem('lcns_scores') || '[]'); const filtered = existingAll.filter((x: any) => !(x.course_code === selectedCourse && x.level === selectedLevel && x.session === selectedSession && x.semester === selectedSemester)); const newAll = [...filtered, ...toSave]; localStorage.setItem('lcns_scores', JSON.stringify(newAll)); setResults(newAll);
+      const sb = getSupabase(); if (sb) { try { await sb.from('student_scores').delete().eq('course_code', selectedCourse).eq('level', selectedLevel).eq('session', selectedSession).eq('semester', selectedSemester); const { error } = await sb.from('student_scores').insert(toSave); if (error) console.warn(error); } catch (e) { console.log(e); } }
+      setSaved(true); setStatus(`✅ SUBMITTED ONLINE! ${scores.length} students - Course ${selectedCourse} - ${selectedSession}`); setTimeout(() => { setSaved(false); setStatus(null); }, 6000); window.dispatchEvent(new Event('lcns_storage_update'));
     } catch (e: any) { setStatus('Submit failed: ' + e.message); }
   };
-
   const printPDF = () => {
-    if (scores.length === 0) return;
-    const doc = new jsPDF('l', 'mm', 'a4');
-    doc.setFontSize(16); doc.setFont('helvetica', 'bold'); doc.text('COLLEGE OF NURSING SCIENCES, CATHOLIC DIOCESE OF GBOKO', 148, 15, { align: 'center' });
-    doc.setFontSize(13); doc.text('ASSESSMENT SHEET / RESULT SCORESHEET - ONLY REGISTERED STUDENTS', 148, 22, { align: 'center' });
-    doc.setFontSize(10); doc.setFont('helvetica', 'normal');
-    const courseTitle = myCourses.find((c: any) => getCode(c) === selectedCourse)?.title || selectedCourse;
-    doc.text(`Course: ${selectedCourse} - ${courseTitle}`, 15, 30);
-    doc.text(`Level: ${selectedLevel}`, 15, 35);
-    doc.text(`Session: ${selectedSession}`, 100, 30);
-    doc.text(`Semester: ${selectedSemester}`, 100, 35);
-    doc.text(`Lecturer: ${currentUser?.fullName || currentUser?.email}`, 200, 30);
-    doc.text(`Total Registered: ${scores.length} Students Only`, 200, 35);
-    doc.setFontSize(9); doc.setFont('helvetica', 'bold'); let y = 45;
-    doc.text('S/N', 10, y); doc.text('Matric No', 20, y); doc.text('Full Names - Registered Only', 50, y); doc.text('Assessment (40)', 115, y); doc.text('Exam (60)', 150, y); doc.text('Total (100)', 178, y); doc.text('Grade', 202, y); doc.text('Remark', 220, y);
-    doc.setFont('helvetica', 'normal'); y += 7;
-    scores.forEach((s, i) => { if (y > 190) { doc.addPage(); y = 20; } doc.text(`${i + 1}`, 10, y); doc.text(`${s.matricNo}`, 20, y); doc.text(`${s.fullName.substring(0, 35)}`, 50, y); doc.text(`${s.assessment}`, 115, y); doc.text(`${s.exam}`, 150, y); doc.text(`${s.total}`, 178, y); doc.text(`${getGrade(s.total)}`, 202, y); doc.text(`${s.total >= 40 ? 'Pass' : 'Fail'}`, 220, y); y += 6; });
-    y += 10; doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
-    doc.text('_________________________', 15, y); doc.text('_________________________', 100, y); doc.text('_________________________', 200, y);
-    y += 5; doc.setFontSize(8); doc.text('Lecturer Signature & Date', 15, y); doc.text('HOD Signature & Date', 100, y); doc.text('Provost/Registrar Signature', 200, y);
-    doc.save(`ScoreSheet_${selectedCourse}_${selectedLevel}_${selectedSession}_${selectedSemester}_Registered_Only_${scores.length}.pdf`);
+    if (scores.length === 0) return; const doc = new jsPDF('l', 'mm', 'a4'); doc.setFontSize(16); doc.setFont('helvetica', 'bold'); doc.text('COLLEGE OF NURSING SCIENCES, CATHOLIC DIOCESE OF GBOKO', 148, 15, { align: 'center' }); doc.setFontSize(13); doc.text('ASSESSMENT SHEET / RESULT SCORESHEET - ONLY REGISTERED STUDENTS', 148, 22, { align: 'center' }); doc.setFontSize(10); doc.setFont('helvetica', 'normal'); const courseTitle = myCourses.find((c: any) => getCode(c) === selectedCourse)?.title || selectedCourse; doc.text(`Course: ${selectedCourse} - ${courseTitle}`, 15, 30); doc.text(`Level: ${selectedLevel}`, 15, 35); doc.text(`Session: ${selectedSession}`, 100, 30); doc.text(`Semester: ${selectedSemester}`, 100, 35); doc.text(`Lecturer: ${currentUser?.fullName || currentUser?.email}`, 200, 30); doc.text(`Total Registered: ${scores.length} Students Only`, 200, 35); doc.setFontSize(9); doc.setFont('helvetica', 'bold'); let y = 45; doc.text('S/N', 10, y); doc.text('Matric No', 20, y); doc.text('Full Names - Registered Only', 50, y); doc.text('Assessment (40)', 115, y); doc.text('Exam (60)', 150, y); doc.text('Total (100)', 178, y); doc.text('Grade', 202, y); doc.text('Remark', 220, y); doc.setFont('helvetica', 'normal'); y += 7; scores.forEach((s, i) => { if (y > 190) { doc.addPage(); y = 20; } doc.text(`${i + 1}`, 10, y); doc.text(`${s.matricNo}`, 20, y); doc.text(`${s.fullName.substring(0, 35)}`, 50, y); doc.text(`${s.assessment}`, 115, y); doc.text(`${s.exam}`, 150, y); doc.text(`${s.total}`, 178, y); doc.text(`${getGrade(s.total)}`, 202, y); doc.text(`${s.total >= 40 ? 'Pass' : 'Fail'}`, 220, y); y += 6; }); y += 10; doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.text('_________________________', 15, y); doc.text('_________________________', 100, y); doc.text('_________________________', 200, y); y += 5; doc.setFontSize(8); doc.text('Lecturer Signature & Date', 15, y); doc.text('HOD Signature & Date', 100, y); doc.text('Provost/Registrar Signature', 200, y); doc.save(`ScoreSheet_${selectedCourse}_${selectedLevel}_${selectedSession}_${selectedSemester}_Registered_Only_${scores.length}.pdf`);
   };
-
   const addQuestion = () => { setNewCbt({ ...newCbt, questions: [...newCbt.questions, { id: Date.now().toString(), question_text: '', option_a: '', option_b: '', option_c: '', option_d: '', correct_option: 'A', marks: 10 }] }); };
   const updateQuestion = (idx: number, field: string, val: string) => { const qs = [...newCbt.questions]; (qs[idx] as any)[field] = val; setNewCbt({ ...newCbt, questions: qs }); };
   const removeQuestion = (idx: number) => { if (newCbt.questions.length === 1) return; setNewCbt({ ...newCbt, questions: newCbt.questions.filter((_: any, i: number) => i !== idx) }); };
   const saveCbtExam = () => {
     if (!newCbt.title || !newCbt.course_code || newCbt.questions.some((q: any) => !q.question_text || !q.option_a || !q.option_b)) { setStatus('Fill title, course and all questions with options A & B'); return; }
-    const exam = { id: `CBT-${Date.now()}`, ...newCbt, lecturer_email: currentUser?.email, lecturer_name: currentUser?.fullName || currentUser?.email, created_at: new Date().toISOString(), attempts: 0, };
-    const all = [...cbtExams, exam];
-    localStorage.setItem('lcns_cbt_exams', JSON.stringify(all));
-    const compatQs = exam.questions.map((q: any) => ({ id: q.id, question_text: q.question_text, option_a: q.option_a, option_b: q.option_b, option_c: q.option_c, option_d: q.option_d, correct_option: q.correct_option, marks: q.marks, exam_id: exam.id }));
-    const oldQs = JSON.parse(localStorage.getItem('lcns_cbt_questions') || '[]');
-    localStorage.setItem('lcns_cbt_questions', JSON.stringify([...oldQs, ...compatQs]));
-    setCbtExams(all);
-    setStatus(`✅ CBT Exam "${exam.title}" created!`);
-    setNewCbt({ title: '', course_code: '', level: 'ND1', session: '2025/2026', semester: 'First Semester', duration_minutes: 40, total_marks: 100, pass_mark: 40, is_published: false, anti_cheat_enabled: true, max_warnings: 5, questions: [{ id: Date.now().toString(), question_text: '', option_a: '', option_b: '', option_c: '', option_d: '', correct_option: 'A', marks: 10 }] });
-    window.dispatchEvent(new Event('lcns_storage_update'));
-    setTimeout(() => setStatus(null), 5000);
+    const exam = { id: `CBT-${Date.now()}`, ...newCbt, lecturer_email: currentUser?.email, lecturer_name: currentUser?.fullName || currentUser?.email, created_at: new Date().toISOString(), attempts: 0, }; const all = [...cbtExams, exam]; localStorage.setItem('lcns_cbt_exams', JSON.stringify(all)); const compatQs = exam.questions.map((q: any) => ({ id: q.id, question_text: q.question_text, option_a: q.option_a, option_b: q.option_b, option_c: q.option_c, option_d: q.option_d, correct_option: q.correct_option, marks: q.marks, exam_id: exam.id })); const oldQs = JSON.parse(localStorage.getItem('lcns_cbt_questions') || '[]'); localStorage.setItem('lcns_cbt_questions', JSON.stringify([...oldQs, ...compatQs])); setCbtExams(all); setStatus(`✅ CBT Exam "${exam.title}" created!`); setNewCbt({ title: '', course_code: '', level: 'ND1', session: '2025/2026', semester: 'First Semester', duration_minutes: 40, total_marks: 100, pass_mark: 40, is_published: false, anti_cheat_enabled: true, max_warnings: 5, questions: [{ id: Date.now().toString(), question_text: '', option_a: '', option_b: '', option_c: '', option_d: '', correct_option: 'A', marks: 10 }] }); window.dispatchEvent(new Event('lcns_storage_update')); setTimeout(() => setStatus(null), 5000);
   };
-  const togglePublish = (id: string) => {
-    const upd = cbtExams.map((e: any) => e.id === id ? { ...e, is_published: !e.is_published } : e);
-    localStorage.setItem('lcns_cbt_exams', JSON.stringify(upd));
-    setCbtExams(upd);
-    setStatus(upd.find((e: any) => e.id === id)?.is_published ? '✅ Exam Published' : '⏸️ Exam Unpublished');
-    window.dispatchEvent(new Event('lcns_storage_update'));
-    setTimeout(() => setStatus(null), 4000);
-  };
+  const togglePublish = (id: string) => { const upd = cbtExams.map((e: any) => e.id === id ? { ...e, is_published: !e.is_published } : e); localStorage.setItem('lcns_cbt_exams', JSON.stringify(upd)); setCbtExams(upd); setStatus(upd.find((e: any) => e.id === id)?.is_published ? '✅ Exam Published' : '⏸️ Exam Unpublished'); window.dispatchEvent(new Event('lcns_storage_update')); setTimeout(() => setStatus(null), 4000); };
   const deleteCbt = (id: string) => { if (!confirm('Delete this CBT exam?')) return; const upd = cbtExams.filter((e: any) => e.id !== id); localStorage.setItem('lcns_cbt_exams', JSON.stringify(upd)); setCbtExams(upd); setStatus('Exam deleted'); };
 
   return (
     <div className="max-w-7xl mx-auto p-4 space-y-6">
+      {/* HEADER WITH PROFILE PICTURE */}
       <div className="bg-gradient-to-r from-blue-900 to-emerald-900 text-white rounded-3xl p-6 shadow-xl">
-        <h1 className="text-2xl font-black uppercase">Lecturer Portal - {currentUser?.fullName || 'Academic Staff'} - {selectedSession}</h1>
-        <p className="text-xs text-blue-200 mt-1">{currentUser?.email} - Score Sheet Shows ONLY Registered Students - {selectedCourse} - {selectedLevel}</p>
+        <div className="flex items-center gap-4">
+          <div className="relative shrink-0">
+            {profilePic ? (
+              <img src={profilePic} alt="Profile" className="w-20 h-20 rounded-full object-cover border-4 border-white shadow-lg" />
+            ) : (
+              <div className="w-20 h-20 rounded-full bg-white/20 border-4 border-white flex items-center justify-center text-3xl font-black">{(currentUser?.fullName || 'L').charAt(0).toUpperCase()}</div>
+            )}
+            <button onClick={() => picInputRef.current?.click()} disabled={uploadingPic} className="absolute -bottom-1 -right-1 w-7 h-7 bg-yellow-400 text-slate-900 rounded-full flex items-center justify-center text-xs font-black shadow-lg" title="Change picture">📷</button>
+            <input ref={picInputRef} type="file" accept="image/*" onChange={handleProfilePicChange} className="hidden" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <h1 className="text-xl md:text-2xl font-black uppercase leading-tight">Lecturer Portal - {currentUser?.fullName || 'Academic Staff'}</h1>
+            <p className="text-xs text-blue-200 mt-1">{currentUser?.email} • {selectedSession} • {selectedCourse} - {selectedLevel}</p>
+            <div className="flex flex-wrap gap-2 mt-2">
+              <button onClick={() => picInputRef.current?.click()} disabled={uploadingPic} className="px-3 py-1.5 bg-white text-blue-900 rounded-lg text-[11px] font-black">{uploadingPic ? 'Uploading...' : profilePic ? '📷 Change Picture' : '📷 Upload Picture'}</button>
+              {profilePic && <button onClick={removeProfilePic} className="px-3 py-1.5 bg-red-500 text-white rounded-lg text-[11px] font-black">Remove Picture</button>}
+            </div>
+          </div>
+        </div>
         {status && (<div className="mt-3 p-3 bg-emerald-500/20 border border-emerald-400 rounded-xl text-xs font-bold">{status}</div>)}
-        <button onClick={handleRefresh} disabled={refreshing} className="mt-3 px-4 py-2 bg-white text-blue-900 rounded-xl text-xs font-black disabled:opacity-50">{refreshing ? 'Refreshing...' : '🔄 REFRESH MY COURSES - Click after Registrar assigns'}</button>
+        <button onClick={handleRefresh} disabled={refreshing} className="mt-3 px-4 py-2 bg-white text-blue-900 rounded-xl text-xs font-black disabled:opacity-50">{refreshing ? 'Refreshing...' : '🔄 REFRESH MY COURSES'}</button>
       </div>
+
       <div className="flex flex-wrap gap-2 bg-white p-2 rounded-2xl border shadow-sm">
         <button onClick={() => setActiveTab('my_courses')} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'my_courses' ? 'bg-blue-700 text-white' : 'bg-blue-50 border-2 border-blue-300 text-blue-800'}`}>📚 My Courses ({myCourses.length})</button>
-        <button onClick={() => setActiveTab('scores')} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'scores' ? 'bg-emerald-700 text-white ring-2 ring-emerald-300' : 'bg-emerald-50 border-2 border-emerald-300 text-emerald-800'}`}>📝 Enter Scores - Only Registered ({scores.length})</button>
+        <button onClick={() => setActiveTab('scores')} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'scores' ? 'bg-emerald-700 text-white ring-2 ring-emerald-300' : 'bg-emerald-50 border-2 border-emerald-300 text-emerald-800'}`}>📝 Enter Scores ({scores.length})</button>
         <button onClick={() => setActiveTab('cbt_create')} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'cbt_create' ? 'bg-yellow-500 text-slate-900 ring-2 ring-yellow-300' : 'bg-yellow-50 border-2 border-yellow-400 text-yellow-800'}`}>🎓 Create CBT ({cbtExams.length})</button>
         <button onClick={() => { setActiveTab('materials'); loadMaterials(); }} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'materials' ? 'bg-purple-700 text-white' : 'bg-purple-50 border-2 border-purple-300 text-purple-800'}`}>📄 Materials ({materials.length})</button>
         <button onClick={() => { setActiveTab('cbt_results'); loadCbtResults(); }} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'cbt_results' ? 'bg-red-700 text-white' : 'bg-red-50 border-2 border-red-300 text-red-800'}`}>📊 CBT Results ({cbtResults.length})</button>
@@ -521,11 +330,11 @@ export const LecturerDashboard: React.FC = () => {
               <div className="flex justify-between"><span className="font-mono font-black bg-emerald-50 px-3 py-1 rounded-xl border-2">{getCode(c)}</span><span className="text-[11px] font-black bg-blue-700 text-white px-3 py-1 rounded-full">{getLevel(c)} • {getSemester(c)} • {c.session}</span></div>
               <h3 className="font-black text-sm mt-2">{getTitle(c)}</h3>
               <p className="text-xs text-gray-600 mt-1">Credit Unit: <b className="text-gray-900">{getUnit(c)} Units</b> | Code: <b>{getCode(c)}</b></p>
-              <p className="text-xs text-gray-500">Assigned by Registrar • Session: {c.session || selectedSession}</p>
               <button onClick={() => { setSelectedCourse(getCode(c)); setSelectedLevel(getLevel(c)); setSelectedSession(c.session || selectedSession); setSelectedSemester(getSemester(c).includes('Second') ? 'Second Semester' : 'First Semester'); setActiveTab('scores'); }} className="w-full mt-3 py-2.5 bg-emerald-800 text-white rounded-xl text-[11px] font-black">Enter Scores - Only Registered Students</button>
+              <button onClick={() => { setMatCourse(getCode(c)); setActiveTab('materials'); }} className="w-full mt-2 py-2.5 bg-purple-700 text-white rounded-xl text-[11px] font-black">📄 Upload PDF Material for {getCode(c)}</button>
             </div>
           ))}
-          {myCourses.length === 0 && (<div className="md:col-span-2 bg-white p-8 rounded-2xl text-center text-gray-500 text-sm">No courses assigned to you yet.<br />Registrar needs to assign a course to you.<br />Ask Registrar to assign from his Assign tab.<br /><button onClick={handleRefresh} className="mt-3 px-4 py-2 bg-blue-700 text-white rounded-xl text-xs font-black">🔄 REFRESH - Check Again</button></div>)}
+          {myCourses.length === 0 && (<div className="md:col-span-2 bg-white p-8 rounded-2xl text-center text-gray-500 text-sm">No courses assigned to you yet.<br />Registrar needs to assign a course to you.<br /><button onClick={handleRefresh} className="mt-3 px-4 py-2 bg-blue-700 text-white rounded-xl text-xs font-black">🔄 REFRESH - Check Again</button></div>)}
         </div>
       )}
 
@@ -538,15 +347,9 @@ export const LecturerDashboard: React.FC = () => {
             <div><label className="text-[10px] font-black">Level *</label><select value={selectedLevel} onChange={e => setSelectedLevel(e.target.value)} className="w-full p-2.5 border-2 rounded-xl text-xs font-bold"><option>ND1</option><option>ND2</option><option>HND1</option><option>HND2</option></select></div>
             <div><label className="text-[10px] font-black">Session *</label><select value={selectedSession} onChange={e => setSelectedSession(e.target.value)} className="w-full p-2.5 border-2 rounded-xl text-xs font-bold"><option>2025/2026</option><option>2026/2027</option></select></div>
             <div><label className="text-[10px] font-black">Semester *</label><select value={selectedSemester} onChange={e => setSelectedSemester(e.target.value)} className="w-full p-2.5 border-2 rounded-xl text-xs font-bold"><option>First Semester</option><option>Second Semester</option></select></div>
-            <div className="flex items-end"><button onClick={loadStudentsOfferingCourse} className="w-full py-3 bg-slate-900 text-white rounded-xl text-xs font-black">LOAD ONLY REGISTERED STUDENTS FOR {selectedCourse}</button></div>
+            <div className="flex items-end"><button onClick={loadStudentsOfferingCourse} className="w-full py-3 bg-slate-900 text-white rounded-xl text-xs font-black">LOAD ONLY REGISTERED STUDENTS</button></div>
           </div>
-
-          {scores.length > 0 && (
-            <>
-              <div className="flex flex-wrap gap-2"><button onClick={submitAllScores} className="px-6 py-3 bg-emerald-700 text-white rounded-xl text-xs font-black">💾 SUBMIT - {scores.length} Registered Students Only</button><button onClick={printPDF} className="px-6 py-3 bg-blue-700 text-white rounded-xl text-xs font-black">🖨️ PRINT PDF - Only Registered {selectedCourse}</button></div>
-              <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-slate-900 text-white uppercase text-[10px]"><tr><th className="p-2">S/N</th><th className="p-2 text-left">Matric - Registered Only</th><th className="p-2 text-left">Full Name - Sex - Level</th><th className="p-2">CA (40)</th><th className="p-2">Exam (60)</th><th className="p-2">Total</th><th className="p-2">Grade</th></tr></thead><tbody>{scores.map((s: any, idx: number) => (<tr key={s.email} className="border-b hover:bg-emerald-50/50"><td className="p-2">{idx + 1}</td><td className="p-2 font-mono font-black">{s.matricNo}</td><td className="p-2 font-bold">{s.fullName} - {s.sex} - {s.level}</td><td className="p-2"><input type="number" min={0} max={40} value={s.assessment} onChange={e => updateScore(idx, 'assessment', parseInt(e.target.value) || 0)} className="w-20 p-1.5 border-2 rounded-lg text-center font-black" /></td><td className="p-2"><input type="number" min={0} max={60} value={s.exam} onChange={e => updateScore(idx, 'exam', parseInt(e.target.value) || 0)} className="w-20 p-1.5 border-2 rounded-lg text-center font-black" /></td><td className="p-2 font-black text-center bg-slate-50">{s.total}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full font-black text-[10px] ${s.total >= 40 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>{getGrade(s.total)}</span></td></tr>))}</tbody></table></div>
-            </>
-          )}
+          {scores.length > 0 && (<><div className="flex flex-wrap gap-2"><button onClick={submitAllScores} className="px-6 py-3 bg-emerald-700 text-white rounded-xl text-xs font-black">💾 SUBMIT - {scores.length} Registered Students Only</button><button onClick={printPDF} className="px-6 py-3 bg-blue-700 text-white rounded-xl text-xs font-black">🖨️ PRINT PDF</button></div><div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-slate-900 text-white uppercase text-[10px]"><tr><th className="p-2">S/N</th><th className="p-2 text-left">Matric</th><th className="p-2 text-left">Full Name</th><th className="p-2">CA (40)</th><th className="p-2">Exam (60)</th><th className="p-2">Total</th><th className="p-2">Grade</th></tr></thead><tbody>{scores.map((s: any, idx: number) => (<tr key={s.email} className="border-b"><td className="p-2">{idx + 1}</td><td className="p-2 font-mono font-black">{s.matricNo}</td><td className="p-2 font-bold">{s.fullName} - {s.sex} - {s.level}</td><td className="p-2"><input type="number" min={0} max={40} value={s.assessment} onChange={e => updateScore(idx, 'assessment', parseInt(e.target.value) || 0)} className="w-20 p-1.5 border-2 rounded-lg text-center font-black" /></td><td className="p-2"><input type="number" min={0} max={60} value={s.exam} onChange={e => updateScore(idx, 'exam', parseInt(e.target.value) || 0)} className="w-20 p-1.5 border-2 rounded-lg text-center font-black" /></td><td className="p-2 font-black text-center bg-slate-50">{s.total}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full font-black text-[10px] ${s.total >= 40 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>{getGrade(s.total)}</span></td></tr>))}</tbody></table></div></>)}
         </div>
       )}
 
@@ -573,7 +376,7 @@ export const LecturerDashboard: React.FC = () => {
             <input id="mat-file-input" type="file" accept=".pdf,application/pdf" onChange={e => setMatFile(e.target.files?.[0] || null)} className="p-2 border-2 rounded-xl text-xs" />
             <button onClick={uploadMaterial} disabled={uploading} className="px-4 py-2.5 bg-purple-700 text-white rounded-xl font-black text-xs disabled:opacity-50">{uploading ? 'Uploading...' : '📤 UPLOAD PDF'}</button>
           </div>
-          <p className="text-[11px] text-gray-500">Students will see this in Student Dashboard → Materials → Download. Only PDF allowed. {matFile ? `Selected: ${matFile.name} (${(matFile.size / 1024).toFixed(0)} KB)` : ''}</p>
+          <p className="text-[11px] text-gray-500">Only PDF allowed, Max 15MB. {matFile ? `Selected: ${matFile.name} (${(matFile.size / 1024).toFixed(0)} KB)` : ''}</p>
           <div className="space-y-2">{materials.map((m: any) => (
             <div key={m.id} className="flex justify-between items-center border-2 rounded-2xl p-3 bg-slate-50">
               <div><p className="font-black text-sm">{m.title}</p><p className="text-[11px] text-gray-600">{m.course_code} • {m.file_name} • {m.file_size ? `${(m.file_size / 1024).toFixed(0)} KB` : ''} • {m.created_at ? new Date(m.created_at).toLocaleDateString() : ''}</p></div>
@@ -592,13 +395,9 @@ export const LecturerDashboard: React.FC = () => {
             <button onClick={downloadCbtMasterPDF} className="px-4 py-2.5 bg-red-700 text-white rounded-xl text-xs font-black">🖨️ DOWNLOAD MASTER PDF</button>
             <button onClick={downloadCbtMasterCSV} className="px-4 py-2.5 bg-emerald-700 text-white rounded-xl text-xs font-black">📥 DOWNLOAD EXCEL (CSV)</button>
           </div>
-          {(() => { const filtered = getFilteredCbtResults(); const passed = filtered.filter((r: any) => { const s = r.score ?? 0; const t = r.total_marks ?? 100; return t > 0 ? (s / t * 100) >= 40 : false; }); return <p className="text-xs font-bold">Total Submitted: <b>{filtered.length}</b> | Passed: <b className="text-emerald-700">{passed.length}</b> | Failed: <b className="text-red-700">{filtered.length - passed.length}</b></p>; })()}
           <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-slate-900 text-white uppercase text-[10px]"><tr><th className="p-2">S/N</th><th className="p-2 text-left">Matric</th><th className="p-2 text-left">Student</th><th className="p-2">Score</th><th className="p-2">Total</th><th className="p-2">%</th><th className="p-2">Grade</th><th className="p-2">Status</th><th className="p-2">Submitted</th></tr></thead>
-          <tbody>{getFilteredCbtResults().map((r: any, i: number) => {
-            const score = r.score ?? r.total_score ?? 0; const total = r.total_marks ?? r.total ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0;
-            return <tr key={r.id || i} className="border-b"><td className="p-2">{i + 1}</td><td className="p-2 font-mono font-black">{r.matric_number || r.matricNo || '-'}</td><td className="p-2 font-bold">{r.student_name || r.studentName || r.student_email}</td><td className="p-2 text-center font-black">{score}</td><td className="p-2 text-center">{total}</td><td className="p-2 text-center">{pct}%</td><td className="p-2 text-center">{getGrade(pct)}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full font-black text-[10px] ${pct >= 40 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>{pct >= 40 ? 'PASS' : 'FAIL'}</span></td><td className="p-2">{r.submitted_at ? new Date(r.submitted_at).toLocaleString() : '-'}</td></tr>
-          })}</tbody></table>
-          {getFilteredCbtResults().length === 0 && <p className="text-center py-6 text-gray-500">No student has submitted this CBT yet. Once a student clicks Submit, it will appear here automatically.</p>}
+          <tbody>{getFilteredCbtResults().map((r: any, i: number) => { const score = r.score ?? r.total_score ?? 0; const total = r.total_marks ?? r.total ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0; return <tr key={r.id || i} className="border-b"><td className="p-2">{i + 1}</td><td className="p-2 font-mono font-black">{r.matric_number || r.matricNo || '-'}</td><td className="p-2 font-bold">{r.student_name || r.studentName || r.student_email}</td><td className="p-2 text-center font-black">{score}</td><td className="p-2 text-center">{total}</td><td className="p-2 text-center">{pct}%</td><td className="p-2 text-center">{getGrade(pct)}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full font-black text-[10px] ${pct >= 40 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>{pct >= 40 ? 'PASS' : 'FAIL'}</span></td><td className="p-2">{r.submitted_at ? new Date(r.submitted_at).toLocaleString() : '-'}</td></tr> })}</tbody></table>
+          {getFilteredCbtResults().length === 0 && <p className="text-center py-6 text-gray-500">No student has submitted this CBT yet.</p>}
           </div>
         </div>
       )}
