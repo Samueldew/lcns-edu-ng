@@ -68,10 +68,8 @@ export const LecturerDashboard: React.FC = () => {
       const myId = user?.id || '';
       const myName = (user?.fullName || user?.full_name || '').toLowerCase().trim();
       const sb = getSupabase();
-      // Load saved profile pic for this lecturer
       const savedPic = localStorage.getItem(`lcns_pic_${myEmail}`) || localStorage.getItem('lcns_lecturer_pic') || (user as any)?.profile_pic || (user as any)?.photo || '';
       if (savedPic) setProfilePic(savedPic);
-
       let display: any[] = [];
       const seen = new Set<string>();
       const pushCourse = (c: any) => {
@@ -156,11 +154,9 @@ export const LecturerDashboard: React.FC = () => {
       const emailKey = (currentUser?.email || '').toLowerCase();
       localStorage.setItem('lcns_lecturer_pic', url);
       if (emailKey) localStorage.setItem(`lcns_pic_${emailKey}`, url);
-      // Also save inside user object so it shows everywhere
       const allUsers = JSON.parse(localStorage.getItem('lcns_users') || '[]');
       const updatedUsers = allUsers.map((u: any) => u.email === currentUser?.email ? { ...u, profile_pic: url, photo: url } : u);
       localStorage.setItem('lcns_users', JSON.stringify(updatedUsers));
-      // Update current user keys
       ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user'].forEach(k => {
         const v = localStorage.getItem(k); if (v) { try { const p = JSON.parse(v); if (p.email === currentUser?.email) localStorage.setItem(k, JSON.stringify({ ...p, profile_pic: url, photo: url })); } catch {} }
       });
@@ -290,7 +286,6 @@ export const LecturerDashboard: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto p-4 space-y-6">
-      {/* HEADER WITH PROFILE PICTURE */}
       <div className="bg-gradient-to-r from-blue-900 to-emerald-900 text-white rounded-3xl p-6 shadow-xl">
         <div className="flex items-center gap-4">
           <div className="relative shrink-0">
@@ -370,9 +365,12 @@ export const LecturerDashboard: React.FC = () => {
       {activeTab === 'materials' && (
         <div className="bg-white rounded-3xl border-2 border-purple-300 p-6 space-y-4">
           <h3 className="font-black">📄 Upload PDF Material for Students to Download</h3>
+          <p className="text-[11px] text-gray-500">✅ FIXED: You can now TYPE the Course Code even if My Courses = 0. No need to wait for Registrar.</p>
           <div className="grid md:grid-cols-4 gap-3 bg-purple-50 p-4 rounded-2xl border-2">
             <input value={matTitle} onChange={e => setMatTitle(e.target.value)} placeholder="Title e.g. Anatomy Notes Week 1" className="p-2.5 border-2 rounded-xl text-xs font-bold" />
-            <select value={matCourse} onChange={e => setMatCourse(e.target.value)} className="p-2.5 border-2 rounded-xl text-xs font-bold"><option value="">Select Course</option>{myCourses.map((c: any) => (<option key={c.id || getCode(c)} value={getCode(c)}>{getCode(c)} - {getTitle(c)}</option>))}</select>
+            {/* FIXED: Typeable course code instead of empty dropdown */}
+            <input list="lec-courses" value={matCourse} onChange={e => setMatCourse(e.target.value.toUpperCase())} placeholder="Type Course Code e.g. ANA101" className="p-2.5 border-2 rounded-xl text-xs font-bold uppercase" />
+            <datalist id="lec-courses">{myCourses.map((c: any) => (<option key={c.id || getCode(c)} value={getCode(c)} />))}</datalist>
             <input id="mat-file-input" type="file" accept=".pdf,application/pdf" onChange={e => setMatFile(e.target.files?.[0] || null)} className="p-2 border-2 rounded-xl text-xs" />
             <button onClick={uploadMaterial} disabled={uploading} className="px-4 py-2.5 bg-purple-700 text-white rounded-xl font-black text-xs disabled:opacity-50">{uploading ? 'Uploading...' : '📤 UPLOAD PDF'}</button>
           </div>
