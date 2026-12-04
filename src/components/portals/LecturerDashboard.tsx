@@ -6,7 +6,7 @@ import { ApiService } from '../../services/api';
 export const LecturerDashboard: React.FC = () => {
   const [myCourses, setMyCourses] = useState<any[]>([]);
   const [currentUser, setCurrentUser] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<'my_courses' | 'scores' | 'submitted' | 'cbt_create' | 'materials' | 'cbt_results' | 'approvals'>('my_courses');
+  const [activeTab, setActiveTab] = useState<'my_courses' | 'scores' | 'submitted' | 'cbt_create' | 'materials' | 'cbt_results' | 'approvals' | 'assignments'>('my_courses');
   const [selectedCourse, setSelectedCourse] = useState('');
   const [selectedLevel, setSelectedLevel] = useState('ND1');
   const [selectedSession, setSelectedSession] = useState(localStorage.getItem('lcns_current_session') || '2026/2027');
@@ -40,7 +40,18 @@ export const LecturerDashboard: React.FC = () => {
   const [allRegs, setAllRegs] = useState<any[]>([]);
   const [regFilter, setRegFilter] = useState('PENDING');
 
-  // ===== UNIVERSAL PROFILE PICTURE - ALL USERS, ONE BUCKET profile_pics =====
+  // ===== ASSIGNMENTS =====
+  const [assignments, setAssignments] = useState<any[]>([]);
+  const [asTitle, setAsTitle] = useState('');
+  const [asCourse, setAsCourse] = useState('');
+  const [asInstructions, setAsInstructions] = useState('');
+  const [asDue, setAsDue] = useState('');
+  const [asMarks, setAsMarks] = useState(100);
+  const [asFile, setAsFile] = useState<File | null>(null);
+  const [asUploading, setAsUploading] = useState(false);
+  const [asSubmissions, setAsSubmissions] = useState<any[]>([]);
+
+  // ===== UNIVERSAL PROFILE PICTURE =====
   const [profilePic, setProfilePic] = useState<string>(() => localStorage.getItem('lcns_lecturer_pic') || '');
   const [uploadingPic, setUploadingPic] = useState(false);
   const picInputRef = useRef<HTMLInputElement>(null);
@@ -71,6 +82,66 @@ export const LecturerDashboard: React.FC = () => {
     return allUsers.find((u: any) => ['LECTURER', 'HOD'].includes(u.role)) || { fullName: 'Nurse Emmanuel Gbaorun', email: 'lecturer@lcns.edu.ng', id: 'lec-1', role: 'LECTURER' };
   };
 
+  const loadAssignments = async (userOverride?: any) => {
+    const user = userOverride || currentUser; const myEmail = (user?.email || '').toLowerCase();
+    const sb = getSupabase(); let list: any[] = [];
+    if (sb) { try { const { data } = await sb.from('assignments').select('*').order('created_at', { ascending: false }); if (data) list = data.filter((a: any) => (a.lecturer_email || '').toLowerCase() === myEmail); } catch {} }
+    if (list.length === 0) list = JSON.parse(localStorage.getItem('lcns_assignments') || '[]').filter((a: any) => (a.lecturer_email || '').toLowerCase() === myEmail);
+    setAssignments(list);
+    let subs: any[] = [];
+    if (sb) { try { const { data } = await sb.from('assignment_submissions').select('*').order('submitted_at', { ascending: false }); if (data) subs = data.filter((s: any) => list.some((a: any) => a.id === s.assignment_id)); } catch {} }
+    if (subs.length === 0) subs = JSON.parse(localStorage.getItem('lcns_assignment_submissions') || '[]').filter((s: any) => list.some((a: any) => a.id === s.assignment_id));
+    setAsSubmissions(subs);
+  };
+
+  const createAssignment = async () => {
+    if (!asTitle || !asCourse) { setStatus('Fill Title + Course'); return; }
+    setAsUploading(true);
+    try {
+      const sb = getSupabase(); let fileUrl = ''; let fileName = '';
+      if (asFile && sb) {
+        fileName = `${asCourse}_${Date.now()}_${asFile.name.replace(/\s/g, '_')}`;
+        const { error } = await sb.storage.from('assignments').upload(fileName, asFile);
+        if (error) { setStatus('❌ Assignment file failed: ' + error.message); setAsUploading(false); return; }
+        const { data: pub } = sb.storage.from('assignments').getPublicUrl(fileName); fileUrl = pub.publicUrl;
+      }
+      const row = { id: `ASG-${Date.now()}`, title: asTitle, course_code: asCourse.toUpperCase(), course_title: getCourseInfo(asCourse).title, instructions: asInstructions, file_url: fileUrl, file_name: fileName, lecturer_email: (currentUser?.email || '').toLowerCase(), lecturer_name: currentUser?.fullName || currentUser?.email, level: selectedLevel, session: selectedSession, semester: selectedSemester, due_date: asDue, total_marks: asMarks, created_at: new Date().toISOString() };
+      if (sb) { const { error } = await sb.from('assignments').insert(row); if (error) setStatus('❌ Assignment DB failed: ' + error.message); }
+      const all = JSON.parse(localStorage.getItem('lcns_assignments') || '[]'); localStorage.setItem('lcns_assignments', JSON.stringify([row, ...all]));
+      setAssignments([row, ...assignments]); setAsTitle(''); setAsCourse(''); setAsInstructions(''); setAsDue(''); setAsFile(null);
+      setStatus(`✅ Assignment "${row.title}" uploaded! Students in ${row.course_code} can now see + submit.`); window.dispatchEvent(new Event('lcns_storage_update')); setTimeout(() => setStatus(null), 5000);
+    } catch (e: any) { setStatus('Failed: ' + e.message); }
+    setAsUploading(false);
+  };
+
+  const deleteAssignment = async (id: string) => {
+    if (!confirm('Delete this assignment?')) return;
+    const sb = getSupabase(); if (sb) { try { await sb.from('assignments').delete().eq('id', id); } catch {} }
+    const all = JSON.parse(localStorage.getItem('lcns_assignments') || '[]').filter((a: any) => a.id !== id); localStorage.setItem('lcns_assignments', JSON.stringify(all));
+    setAssignments(assignments.filter((a: any) => a.id !== id)); setStatus('Assignment deleted');
+  };
+
+  const gradeSubmission = async (sub: any, score: number) => {
+    const sb = getSupabase();
+    if (sb) { try { await sb.from('assignment_submissions').update({ score, status: 'GRADED' }).eq('id', sub.id); } catch {} }
+    const all = JSON.parse(localStorage.getItem('lcns_assignment_submissions') || '[]').map((x: any) => x.id === sub.id ? { ...x, score, status: 'GRADED' } : x);
+    localStorage.setItem('lcns_assignment_submissions', JSON.stringify(all));
+    setAsSubmissions(asSubmissions.map((x: any) => x.id === sub.id ? { ...x, score, status: 'GRADED' } : x));
+    setStatus(`✅ Graded ${sub.student_name} - ${score} marks`);
+  };
+
+  const loadCbtResultsForUserFIXED = async (userOverride?: any) => {
+    const user = userOverride || currentUser; const myEmail = (user?.email || '').toLowerCase(); const sb = getSupabase();
+    let attempts: any[] = [];
+    if (sb) { try { const { data } = await sb.from('cbt_attempts').select('*').order('submitted_at', { ascending: false }); if (data && data.length > 0) attempts = data; } catch {} }
+    if (attempts.length === 0) attempts = JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]');
+    const myExams = JSON.parse(localStorage.getItem('lcns_cbt_exams') || '[]').filter((e: any) => (e.lecturer_email || '').toLowerCase() === myEmail);
+    const myIds = myExams.map((e: any) => e.id); const myTitles = myExams.map((e: any) => e.title); const myCodes = myCourses.map((c: any) => getCode(c));
+    const mine = attempts.filter((a: any) => myIds.includes(a.exam_id) || myTitles.includes(a.exam_title) || myCodes.includes(a.course_code));
+    const seen = new Set(); const dedup: any[] = []; for (const r of mine) { const k = `${r.exam_id}-${r.student_email}`; if (!seen.has(k)) { seen.add(k); dedup.push(r); } }
+    setCbtResults(dedup); setCbtAttempts(attempts);
+  };
+
   const load = async () => {
     try {
       const user = getCurrentUser();
@@ -79,10 +150,8 @@ export const LecturerDashboard: React.FC = () => {
       const myId = user?.id || '';
       const myName = (user?.fullName || user?.full_name || '').toLowerCase().trim();
       const sb = getSupabase();
-      // 1. Local first (instant)
       const savedPic = localStorage.getItem(`lcns_pic_${myEmail}`) || localStorage.getItem('lcns_lecturer_pic') || (user as any)?.profile_pic || (user as any)?.photo || '';
       if (savedPic) setProfilePic(savedPic);
-      // 2. Backend - FIXED: use myEmail (lowercase) + always check backend if local is base64/empty
       if (sb && myEmail) {
         try {
           const { data } = await sb.from('users').select('profile_pic, photo').eq('email', myEmail).single();
@@ -147,13 +216,14 @@ export const LecturerDashboard: React.FC = () => {
       loadMaterialsForUser(user);
       loadCbtResultsForUser(user);
       loadAllRegs();
+      loadAssignments(user);
+      loadCbtResultsForUserFIXED(user);
     } catch (e) { console.log(e); }
   };
 
   const handleRefresh = async () => { setRefreshing(true); setStatus('Refreshing from Registrar...'); await load(); setRefreshing(false); setStatus('Refreshed!'); setTimeout(() => setStatus(null), 4000); };
   useEffect(() => { load(); const h = () => load(); window.addEventListener('lcns_storage_update', h); const iv = setInterval(() => load(), 10000); return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); }; }, []);
 
-  // ===== FIXED UNIVERSAL PICTURE UPLOAD - SAVES TO BACKEND users.profile_pic =====
   const handleProfilePicChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]; if (!file) return;
     if (!file.type.startsWith('image/')) { setStatus('Please choose an image file (JPG/PNG)'); return; }
@@ -197,7 +267,6 @@ export const LecturerDashboard: React.FC = () => {
     setStatus('Profile picture removed');
   };
 
-  // ===== MATERIALS =====
   const loadMaterialsForUser = async (userOverride?: any) => {
     const user = userOverride || currentUser; const myEmail = (user?.email || '').toLowerCase(); const sb = getSupabase();
     if (sb) { try { const { data } = await sb.from('course_materials').select('*').order('created_at', { ascending: false }); if (data && data.length > 0) { setMaterials(data.filter((m: any) => (m.lecturer_email || '').toLowerCase() === myEmail)); return; } } catch {} }
@@ -228,7 +297,6 @@ export const LecturerDashboard: React.FC = () => {
     setMaterials(materials.filter((m: any) => m.id !== id)); localStorage.setItem('lcns_course_materials', JSON.stringify(JSON.parse(localStorage.getItem('lcns_course_materials') || '[]').filter((m: any) => m.id !== id))); setStatus('Material deleted'); window.dispatchEvent(new Event('lcns_storage_update'));
   };
 
-  // ===== APPROVALS =====
   const loadAllRegs = async () => {
     const sb = getSupabase(); let list: any[] = [];
     if (sb) { try { const { data } = await sb.from('course_registrations').select('*').order('created_at', { ascending: false }); if (data && data.length > 0) list = data; } catch {} }
@@ -246,29 +314,21 @@ export const LecturerDashboard: React.FC = () => {
     setStatus(statusVal === 'APPROVED' ? '✅ Approved! Student can now print form + appear on scoresheet.' : '❌ Rejected.');
   };
 
-  // ===== CBT RESULTS =====
-  const loadCbtResultsForUser = async (userOverride?: any) => {
-    const user = userOverride || currentUser; const myEmail = (user?.email || '').toLowerCase(); let local: any[] = JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]'); const sb = getSupabase();
-    if (sb) { try { const { data } = await sb.from('cbt_attempts').select('*').order('submitted_at', { ascending: false }); if (data && data.length > 0) local = [...data, ...local]; } catch {} }
-    const allExams = JSON.parse(localStorage.getItem('lcns_cbt_exams') || '[]'); const myExamIds = allExams.filter((e: any) => (e.lecturer_email || '').toLowerCase() === myEmail).map((e: any) => e.id); const myExamTitles = allExams.filter((e: any) => (e.lecturer_email || '').toLowerCase() === myEmail).map((e: any) => e.title); const myCourseCodes = myCourses.map((c: any) => getCode(c));
-    const mine = local.filter((a: any) => myExamIds.includes(a.exam_id) || myExamIds.includes(a.examId) || myExamTitles.includes(a.exam_title) || myExamTitles.includes(a.examTitle) || (a.course_code && myCourseCodes.includes(a.course_code)));
-    const seen = new Set(); const dedup: any[] = []; for (const r of mine) { const k = `${r.exam_id || r.examId}-${r.student_email}`; if (!seen.has(k)) { seen.add(k); dedup.push(r); } }
-    setCbtResults(dedup); setCbtAttempts(local);
-  };
-  const loadCbtResults = () => loadCbtResultsForUser();
+  const loadCbtResultsForUser = async (userOverride?: any) => { await loadCbtResultsForUserFIXED(userOverride); };
+  const loadCbtResults = () => loadCbtResultsForUserFIXED();
   const getFilteredCbtResults = () => cbtResults.filter((r: any) => !selectedCbtExam || r.exam_id === selectedCbtExam || r.examId === selectedCbtExam);
   const downloadCbtMasterPDF = () => {
     const filtered = getFilteredCbtResults(); if (filtered.length === 0) { setStatus('No submissions yet for this exam'); return; }
     const exam = cbtExams.find((e: any) => e.id === selectedCbtExam) || { title: 'CBT Exam', course_code: filtered[0].course_code }; const doc = new jsPDF('l', 'mm', 'a4');
     doc.setFontSize(16); doc.setFont('helvetica', 'bold'); doc.text('COLLEGE OF NURSING SCIENCES, GBOKO', 148, 15, { align: 'center' }); doc.setFontSize(12); doc.text(`CBT MASTER SCORE SHEET - ${exam.title} (${exam.course_code})`, 148, 22, { align: 'center' }); doc.setFontSize(10); doc.setFont('helvetica', 'normal'); doc.text(`Lecturer: ${currentUser?.fullName || currentUser?.email} | Session: ${selectedSession} | Total: ${filtered.length}`, 15, 30);
     let y = 40; doc.setFont('helvetica', 'bold'); doc.text('S/N', 10, y); doc.text('Matric No', 20, y); doc.text('Student Name', 55, y); doc.text('Score', 135, y); doc.text('Total', 155, y); doc.text('Grade', 175, y); doc.text('Status', 195, y); doc.text('Date', 220, y); doc.setFont('helvetica', 'normal'); y += 7;
-    filtered.forEach((r: any, i: number) => { if (y > 190) { doc.addPage(); y = 20; } const score = r.score ?? r.total_score ?? 0; const total = r.total_marks ?? r.total ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0; doc.text(`${i + 1}`, 10, y); doc.text(`${r.matric_number || r.matricNo || '-'}`, 20, y); doc.text(`${(r.student_name || r.studentName || r.student_email || '').substring(0, 35)}`, 55, y); doc.text(`${score}`, 135, y); doc.text(`${total}`, 155, y); doc.text(`${getGrade(pct)}`, 175, y); doc.text(`${pct >= 40 ? 'PASS' : 'FAIL'}`, 195, y); doc.text(`${new Date(r.submitted_at || r.created_at || Date.now()).toLocaleDateString()}`, 220, y); y += 6; });
+    filtered.forEach((r: any, i: number) => { if (y > 190) { doc.addPage(); y = 20; } const score = r.score ?? r.total_score ?? 0; const total = r.total_marks ?? r.total ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0; doc.text(`${i + 1}`, 10, y); doc.text(`${r.matric_number || r.matricNo || r.matric_no || '-'}`, 20, y); doc.text(`${(r.student_name || r.studentName || r.student_email || '').substring(0, 35)}`, 55, y); doc.text(`${score}`, 135, y); doc.text(`${total}`, 155, y); doc.text(`${getGrade(pct)}`, 175, y); doc.text(`${pct >= 40 ? 'PASS' : 'FAIL'}`, 195, y); doc.text(`${new Date(r.submitted_at || r.created_at || Date.now()).toLocaleDateString()}`, 220, y); y += 6; });
     doc.save(`CBT_Master_${exam.course_code}_${exam.title}.pdf`);
   };
   const downloadCbtMasterCSV = () => {
     const filtered = getFilteredCbtResults(); if (filtered.length === 0) { setStatus('No submissions yet'); return; }
     let csv = 'S/N,Matric No,Student Name,Email,Course,Exam,Score,Total,Percentage,Grade,Status,Submitted At\n';
-    filtered.forEach((r: any, i: number) => { const score = r.score ?? 0; const total = r.total_marks ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0; csv += `${i + 1},"${r.matric_number || r.matricNo || ''}","${r.student_name || r.studentName || ''}","${r.student_email || ''}","${r.course_code || ''}","${r.exam_title || r.examTitle || ''}",${score},${total},${pct}%,${getGrade(pct)},${pct >= 40 ? 'PASS' : 'FAIL'},"${r.submitted_at || ''}"\n`; });
+    filtered.forEach((r: any, i: number) => { const score = r.score ?? 0; const total = r.total_marks ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0; csv += `${i + 1},"${r.matric_number || r.matricNo || r.matric_no || ''}","${r.student_name || r.studentName || ''}","${r.student_email || ''}","${r.course_code || ''}","${r.exam_title || r.examTitle || ''}",${score},${total},${pct}%,${getGrade(pct)},${pct >= 40 ? 'PASS' : 'FAIL'},"${r.submitted_at || ''}"\n`; });
     const blob = new Blob([csv], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `CBT_Master_${selectedCbtExam || 'All'}.csv`; a.click(); URL.revokeObjectURL(url);
   };
 
@@ -374,7 +434,8 @@ export const LecturerDashboard: React.FC = () => {
         <button onClick={() => { setActiveTab('approvals'); loadAllRegs(); }} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'approvals' ? 'bg-teal-700 text-white' : 'bg-teal-50 border-2 border-teal-300 text-teal-800'}`}>✅ Approvals ({allRegs.filter((r: any) => (r.status || 'PENDING') === 'PENDING').length})</button>
         <button onClick={() => setActiveTab('cbt_create')} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'cbt_create' ? 'bg-yellow-500 text-slate-900 ring-2 ring-yellow-300' : 'bg-yellow-50 border-2 border-yellow-400 text-yellow-800'}`}>🎓 Create CBT ({cbtExams.length})</button>
         <button onClick={() => { setActiveTab('materials'); loadMaterials(); }} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'materials' ? 'bg-purple-700 text-white' : 'bg-purple-50 border-2 border-purple-300 text-purple-800'}`}>📄 Materials ({materials.length})</button>
-        <button onClick={() => { setActiveTab('cbt_results'); loadCbtResults(); }} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'cbt_results' ? 'bg-red-700 text-white' : 'bg-red-50 border-2 border-red-300 text-red-800'}`}>📊 CBT Results ({cbtResults.length})</button>
+        <button onClick={() => { setActiveTab('cbt_results'); loadCbtResults(); }} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'cbt_results' ? 'bg-red-700 text-white' : 'bg-red-50 border-2 border-red-300 text-red-800'}`}>📊 CBT Results LIVE ({cbtResults.length})</button>
+        <button onClick={() => { setActiveTab('assignments'); loadAssignments(); }} className={`px-4 py-2.5 rounded-xl text-xs font-black ${activeTab === 'assignments' ? 'bg-orange-700 text-white' : 'bg-orange-50 border-2 border-orange-300 text-orange-800'}`}>📝 Assignments ({assignments.length}) • Submissions ({asSubmissions.length})</button>
       </div>
 
       {activeTab === 'my_courses' && (
@@ -461,7 +522,7 @@ export const LecturerDashboard: React.FC = () => {
 
       {activeTab === 'cbt_results' && (
         <div className="bg-white rounded-3xl border-2 border-red-300 p-6 space-y-4">
-          <h3 className="font-black">📊 CBT Master Scores - Students Who Submitted</h3>
+          <h3 className="font-black">📊 CBT Master Scores - Students Who Submitted (LIVE from Backend)</h3>
           <div className="flex flex-wrap gap-3 items-center bg-slate-50 p-4 rounded-2xl border-2">
             <select value={selectedCbtExam} onChange={e => setSelectedCbtExam(e.target.value)} className="p-2.5 border-2 rounded-xl text-xs font-bold"><option value="">All My Exams</option>{cbtExams.filter((e: any) => e.lecturer_email === currentUser?.email).map((e: any) => (<option key={e.id} value={e.id}>{e.title} - {e.course_code}</option>))}</select>
             <button onClick={loadCbtResults} className="px-4 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-black">🔄 REFRESH RESULTS</button>
@@ -469,9 +530,45 @@ export const LecturerDashboard: React.FC = () => {
             <button onClick={downloadCbtMasterCSV} className="px-4 py-2.5 bg-emerald-700 text-white rounded-xl text-xs font-black">📥 DOWNLOAD EXCEL (CSV)</button>
           </div>
           <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-slate-900 text-white uppercase text-[10px]"><tr><th className="p-2">S/N</th><th className="p-2 text-left">Matric</th><th className="p-2 text-left">Student</th><th className="p-2">Score</th><th className="p-2">Total</th><th className="p-2">%</th><th className="p-2">Grade</th><th className="p-2">Status</th><th className="p-2">Submitted</th></tr></thead>
-          <tbody>{getFilteredCbtResults().map((r: any, i: number) => { const score = r.score ?? r.total_score ?? 0; const total = r.total_marks ?? r.total ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0; return <tr key={r.id || i} className="border-b"><td className="p-2">{i + 1}</td><td className="p-2 font-mono font-black">{r.matric_number || r.matricNo || '-'}</td><td className="p-2 font-bold">{r.student_name || r.studentName || r.student_email}</td><td className="p-2 text-center font-black">{score}</td><td className="p-2 text-center">{total}</td><td className="p-2 text-center">{pct}%</td><td className="p-2 text-center">{getGrade(pct)}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full font-black text-[10px] ${pct >= 40 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>{pct >= 40 ? 'PASS' : 'FAIL'}</span></td><td className="p-2">{r.submitted_at ? new Date(r.submitted_at).toLocaleString() : '-'}</td></tr> })}</tbody></table>
-          {getFilteredCbtResults().length === 0 && <p className="text-center py-6 text-gray-500">No student has submitted this CBT yet.</p>}
+          <tbody>{getFilteredCbtResults().map((r: any, i: number) => { const score = r.score ?? r.total_score ?? 0; const total = r.total_marks ?? r.total ?? 100; const pct = total > 0 ? Math.round((score / total) * 100) : 0; return <tr key={r.id || i} className="border-b"><td className="p-2">{i + 1}</td><td className="p-2 font-mono font-black">{r.matric_number || r.matricNo || r.matric_no || '-'}</td><td className="p-2 font-bold">{r.student_name || r.studentName || r.student_email}</td><td className="p-2 text-center font-black">{score}</td><td className="p-2 text-center">{total}</td><td className="p-2 text-center">{pct}%</td><td className="p-2 text-center">{getGrade(pct)}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full font-black text-[10px] ${pct >= 40 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>{pct >= 40 ? 'PASS' : 'FAIL'}</span></td><td className="p-2">{r.submitted_at ? new Date(r.submitted_at).toLocaleString() : '-'}</td></tr> })}</tbody></table>
+          {getFilteredCbtResults().length === 0 && <p className="text-center py-6 text-gray-500">No student has submitted this CBT yet. When student submits, it will appear here automatically.</p>}
           </div>
+        </div>
+      )}
+
+      {activeTab === 'assignments' && (
+        <div className="bg-white rounded-3xl border-2 border-orange-300 p-6 space-y-4">
+          <h3 className="font-black">📝 Upload Assignment for Students</h3>
+          <div className="grid md:grid-cols-2 gap-3 bg-orange-50 p-4 rounded-2xl border-2">
+            <input value={asTitle} onChange={e => setAsTitle(e.target.value)} placeholder="Title e.g. Anatomy Assignment 1" className="p-2.5 border-2 rounded-xl text-xs font-bold" />
+            <input list="as-courses" value={asCourse} onChange={e => setAsCourse(e.target.value.toUpperCase())} placeholder="Course Code e.g. ANA101" className="p-2.5 border-2 rounded-xl text-xs font-bold uppercase" />
+            <datalist id="as-courses">{myCourses.map((c: any) => (<option key={c.id || getCode(c)} value={getCode(c)} />))}</datalist>
+            <input type="date" value={asDue} onChange={e => setAsDue(e.target.value)} className="p-2.5 border-2 rounded-xl text-xs font-bold" />
+            <input type="number" value={asMarks} onChange={e => setAsMarks(parseInt(e.target.value) || 100)} placeholder="Total Marks" className="p-2.5 border-2 rounded-xl text-xs font-bold" />
+            <textarea value={asInstructions} onChange={e => setAsInstructions(e.target.value)} placeholder="Instructions: Answer all questions, submit before due date..." className="p-2.5 border-2 rounded-xl text-xs md:col-span-2" rows={3} />
+            <input type="file" onChange={e => setAsFile(e.target.files?.[0] || null)} className="p-2 border-2 rounded-xl text-xs" />
+            <button onClick={createAssignment} disabled={asUploading} className="px-4 py-2.5 bg-orange-700 text-white rounded-xl font-black text-xs disabled:opacity-50">{asUploading ? 'Uploading...' : '📤 UPLOAD ASSIGNMENT'}</button>
+          </div>
+          <h4 className="font-black text-sm mt-4">My Assignments ({assignments.length})</h4>
+          {assignments.map((a: any) => {
+            const subs = asSubmissions.filter((s: any) => s.assignment_id === a.id);
+            return (
+              <div key={a.id} className="border-2 rounded-2xl p-4 space-y-3">
+                <div className="flex justify-between"><div><p className="font-black">{a.title} - {a.course_code}</p><p className="text-xs text-gray-500">{a.instructions?.substring(0, 120)} • Due: {a.due_date || 'No due date'} • {a.total_marks} marks • {subs.length} submitted</p></div><div className="flex gap-2">{a.file_url && <a href={a.file_url} target="_blank" className="px-3 py-1.5 bg-blue-600 text-white rounded-xl text-[11px] font-black">View File</a>}<button onClick={() => deleteAssignment(a.id)} className="px-3 py-1.5 bg-red-600 text-white rounded-xl text-[11px]">Delete</button></div></div>
+                <div className="bg-slate-50 rounded-xl p-3 space-y-2">
+                  <p className="font-black text-xs">Submissions ({subs.length}) — Grade them here:</p>
+                  {subs.map((s: any) => (
+                    <div key={s.id} className="flex flex-wrap justify-between gap-2 bg-white border rounded-xl p-2 text-xs">
+                      <span><b>{s.student_name}</b> - {s.matric_no} • {s.status} {s.score !== null && s.score !== undefined ? `• Score: ${s.score}/${a.total_marks}` : ''}</span>
+                      <span className="flex gap-2 items-center">{s.file_url && <a href={s.file_url} target="_blank" className="text-blue-700 font-black underline">View Answer File</a>}<span className="text-gray-600">{s.answer_text?.substring(0, 80)}</span><input type="number" placeholder="Score" defaultValue={s.score ?? ''} onBlur={e => { const v = parseInt(e.target.value); if (!isNaN(v)) gradeSubmission(s, v); }} className="w-20 p-1 border-2 rounded-lg font-black text-center" /></span>
+                    </div>
+                  ))}
+                  {subs.length === 0 && <p className="text-gray-500 text-xs">No student has submitted yet.</p>}
+                </div>
+              </div>
+            );
+          })}
+          {assignments.length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No assignments yet. Create one above.</p>}
         </div>
       )}
     </div>
