@@ -34,6 +34,7 @@ export const ExamOfficerDashboard: React.FC = () => {
   const [level, setLevel] = useState('ND 1');
   const [semester, setSemester] = useState<'First' | 'Second'>('First');
   const [lecturerName, setLecturerName] = useState('Nurse Emmanuel Gbaorun (FWACN)');
+  const [isCoreNewCourse, setIsCoreNewCourse] = useState(false);
   const [searchBiodata, setSearchBiodata] = useState('');
   const [levelFilter, setLevelFilter] = useState('ALL');
   const [searchIndividual, setSearchIndividual] = useState('');
@@ -50,20 +51,17 @@ export const ExamOfficerDashboard: React.FC = () => {
   const [userSearch, setUserSearch] = useState('');
   const [selectedMatricForGPA, setSelectedMatricForGPA] = useState<string>('ALL');
 
-  // ===== NEW: FROM LECTURER - WORKFLOW =====
   const [workflowRows, setWorkflowRows] = useState<any[]>([]);
   const [selectedWorkflowCourse, setSelectedWorkflowCourse] = useState<string>('');
   const [workflowSearch, setWorkflowSearch] = useState('');
   const [workflowLoading, setWorkflowLoading] = useState(false);
   const [workflowStatus, setWorkflowStatus] = useState<string|null>(null);
 
-  // ===== NEW: CARRYOVER =====
   const [carryoverMap, setCarryoverMap] = useState<Record<string, any>>({});
   const [carryoverList, setCarryoverList] = useState<any[]>([]);
   const [carryoverSearch, setCarryoverSearch] = useState('');
   const [carryoverFilterCourse, setCarryoverFilterCourse] = useState('ALL');
 
-  // ===== FIXED: COURSE REGISTRATION APPROVAL (Inline - replaces broken CourseRegistrationApproval) =====
   const [allRegs, setAllRegs] = useState<any[]>([]);
   const [regFilter, setRegFilter] = useState('PENDING');
   const [regSearch, setRegSearch] = useState('');
@@ -87,9 +85,7 @@ export const ExamOfficerDashboard: React.FC = () => {
         await supabase.from('course_registrations').update({ status: statusVal, approved_by: displayName, approved_by_role: displayRole, approved_at: new Date().toISOString() }).eq('id', r.id);
       }
     } catch (e) { console.log('approve supabase failed, fallback local', e); }
-    // MUST update localStorage too - this is what Lecturer reads for scoresheet
     const all = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]').map((x:any) => list.find((y:any)=>y.id===x.id) ? { ...x, status: statusVal, approved_by: displayName, approved_by_role: displayRole, approved_at: new Date().toISOString() } : x);
-    // If local was empty, add the approved rows so lecturer sees them even offline
     const existingIds = new Set(all.map((x:any)=>x.id));
     const toAdd = list.filter((r:any)=>!existingIds.has(r.id)).map((r:any)=>({ ...r, status: statusVal, approved_by: displayName, approved_by_role: displayRole }));
     localStorage.setItem('lcns_course_registrations', JSON.stringify([...toAdd, ...all]));
@@ -106,16 +102,70 @@ export const ExamOfficerDashboard: React.FC = () => {
   const getCode = (c:any) => c.course_code || c.code || c.course || '';
   const getUnit = (c:any) => c.credit_unit ?? c.unit ?? c.units ?? 3;
   const getLecturer = (c:any) => c.lecturer_name || c.lecturerName || c.lecturer || c.assigned_lecturer || 'Not Assigned Yet';
+
+  // ===== NEW: CORE (50) vs GENERAL (40) =====
+  const isCoreCourse = (c:any) => c?.is_core === true || c?.course_type === 'CORE' || c?.isCore === true || c?.courseType === 'CORE';
+  const getCourseForResult = (r:any) => {
+    const codeToFind = (r.courseCode || r.course_code || r.code || '').toString().toUpperCase().trim();
+    return courses.find((c:any) => getCode(c).toString().toUpperCase().trim() === codeToFind);
+  };
+  const getPassMarkForResult = (r:any) => {
+    // If result itself carries is_core (from Lecturer / Supabase), use it first
+    if ((r as any).is_core === true || (r as any).course_type === 'CORE') return 50;
+    if ((r as any).is_core === false || (r as any).course_type === 'GENERAL') return 40;
+    const course = getCourseForResult(r);
+    return course && isCoreCourse(course) ? 50 : 40;
+  };
+  const getGradeForResult = (score:number, r:any) => {
+    const pass = getPassMarkForResult(r);
+    if (pass === 50) {
+      // NURSING CORE: 50 is pass, no C/D below 50
+      if (score >= 70) return { grade: 'A', point: 4.0 };
+      if (score >= 60) return { grade: 'AB', point: 3.5 };
+      if (score >= 50) return { grade: 'B', point: 3.0 };
+      return { grade: 'F', point: 0 };
+    } else {
+      // GENERAL: 40 is pass - NBTE scale
+      if (score >= 70) return { grade: 'A', point: 4.0 };
+      if (score >= 60) return { grade: 'AB', point: 3.5 };
+      if (score >= 50) return { grade: 'B', point: 3.0 };
+      if (score >= 45) return { grade: 'BC', point: 2.5 };
+      if (score >= 40) return { grade: 'C', point: 2.0 };
+      return { grade: 'F', point: 0 };
+    }
+  };
   const getUnitForResult = (r:any) => {
     if (r.credit_unit ?? r.unit ?? r.units) return Number(r.credit_unit ?? r.unit ?? r.units);
-    const codeToFind = (r.courseCode || r.course_code || r.code || '').toString().toUpperCase().trim();
-    const found = courses.find((c:any) => getCode(c).toString().toUpperCase().trim() === codeToFind);
+    const found = getCourseForResult(r);
     return found ? Number(getUnit(found)) : 3;
   };
+  // Change course type from Courses tab / Exam Officer
+  const handleSetCourseType = async (course:any, type:string) => {
+    const codeV = getCode(course);
+    const isCore = type === 'CORE';
+    try { await supabase.from('courses').update({ is_core: isCore, course_type: type }).eq('course_code', codeV); if (course.id) await supabase.from('courses').update({ is_core: isCore, course_type: type }).eq('id', course.id); } catch(e){ console.log('set type supabase failed', e); }
+    const updated = courses.map((cc:any) => getCode(cc) === codeV ? { ...cc, is_core: isCore, course_type: type } : cc);
+    setCourses(updated as any);
+    localStorage.setItem('lcns_courses', JSON.stringify(updated));
+    window.dispatchEvent(new Event('lcns_storage_update'));
+  };
+
+  // ===== GPA - USES CORE RULE, NOT OLD getGradePoint =====
   const gpaByMatric = useMemo(() => {
     const map: Record<string, any> = {}; const grouped: Record<string, any[]> = {};
-    examSubmissions.forEach((r:any) => { const matric = r.matricNo || r.matric_no || 'UNKNOWN'; if (!grouped[matric]) grouped[matric] = []; grouped[matric].push({ ...r, credit_unit: getUnitForResult(r) }); });
-    Object.keys(grouped).forEach(matric => { map[matric] = calculateGPA(grouped[matric]); });
+    examSubmissions.forEach((r:any) => { const matric = r.matricNo || r.matric_no || 'UNKNOWN'; if (!grouped[matric]) grouped[matric] = []; grouped[matric].push(r); });
+    Object.keys(grouped).forEach(matric => {
+      let totalPoints = 0; let totalUnits = 0; const detailed:any[] = [];
+      grouped[matric].forEach((r:any) => {
+        const score = Number(r.score ?? r.total_score ?? r.totalScore ?? 0);
+        const unit = getUnitForResult(r);
+        const { grade, point } = getGradeForResult(score, r);
+        const qp = point * unit;
+        totalPoints += qp; totalUnits += unit;
+        detailed.push({ ...r, credit_unit: unit, grade, point, grade_point: point, qp });
+      });
+      map[matric] = { gpa: totalUnits > 0 ? totalPoints / totalUnits : 0, totalPoints, totalUnits, detailed };
+    });
     return map;
   }, [examSubmissions, courses]);
   const uniqueMatrics = useMemo(() => Object.keys(gpaByMatric).sort(), [gpaByMatric]);
@@ -133,11 +183,17 @@ export const ExamOfficerDashboard: React.FC = () => {
     try {
       const { data, error } = await supabase.from('student_results_workflow').select('*').order('session', { ascending: true });
       if (error) throw error; const all = data || [];
+      // Re-calculate F using CORE rule, not trusting old grade column
+      const withCorrectGrade = all.map((r:any) => {
+        const score = Number(r.total_score ?? r.score ?? 0);
+        const { grade } = getGradeForResult(score, r);
+        return { ...r, grade, grade_point: getGradeForResult(score, r).point };
+      });
       const map: Record<string, any> = {};
-      all.forEach((r:any)=>{ if (r.grade !== 'F') return; const key = `${r.matric_no}|${r.course_code}`; if(!map[key]) map[key] = { count: 0, sessions: [] }; map[key].count += 1; if(!map[key].sessions.includes(r.session)) map[key].sessions.push(r.session); });
+      withCorrectGrade.forEach((r:any)=>{ if (r.grade !== 'F') return; const key = `${r.matric_no}|${r.course_code}`; if(!map[key]) map[key] = { count: 0, sessions: [] }; map[key].count += 1; if(!map[key].sessions.includes(r.session)) map[key].sessions.push(r.session); });
       setCarryoverMap(map);
       const latest: Record<string, any> = {};
-      all.forEach((r:any)=>{ const k = `${r.matric_no}|${r.course_code}`; if(!latest[k] || r.session >= latest[k].session) latest[k] = r; });
+      withCorrectGrade.forEach((r:any)=>{ const k = `${r.matric_no}|${r.course_code}`; if(!latest[k] || r.session >= latest[k].session) latest[k] = r; });
       const stillCarry = Object.values(latest).filter((r:any)=> r.grade === 'F').map((r:any)=>{ const key = `${r.matric_no}|${r.course_code}`; const hist = map[key]; return { ...r, attempt: (hist?.count || 1), failedSessions: hist?.sessions || [r.session], isCarryover: true }; });
       setCarryoverList(stillCarry);
     } catch(e){ console.log('Carryover load failed', e); }
@@ -149,9 +205,9 @@ export const ExamOfficerDashboard: React.FC = () => {
   };
   const workflowGroups = useMemo(() => {
     const map: any = {};
-    workflowRows.forEach((r:any)=>{ const key = `${r.course_code}|${r.level}|${r.session}|${r.semester}`; if(!map[key]) map[key] = { key, course_code: r.course_code, course_title: r.course_title, level: r.level, session: r.session, semester: r.semester, count: 0, pass: 0, fail: 0, carry: 0 }; map[key].count += 1; const total = Number(r.total_score ?? 0); if (total >= 40) map[key].pass += 1; else map[key].fail += 1; if (getCarryoverInfo(r.matric_no, r.course_code, r.session)) map[key].carry += 1; });
+    workflowRows.forEach((r:any)=>{ const key = `${r.course_code}|${r.level}|${r.session}|${r.semester}`; if(!map[key]) map[key] = { key, course_code: r.course_code, course_title: r.course_title, level: r.level, session: r.session, semester: r.semester, count: 0, pass: 0, fail: 0, carry: 0, passMark: getPassMarkForResult(r) }; map[key].count += 1; const total = Number(r.total_score ?? 0); const passMark = getPassMarkForResult(r); if (total >= passMark) map[key].pass += 1; else map[key].fail += 1; if (getCarryoverInfo(r.matric_no, r.course_code, r.session)) map[key].carry += 1; });
     return Object.values(map);
-  }, [workflowRows, carryoverMap]);
+  }, [workflowRows, carryoverMap, courses]);
   const workflowDetailRows = useMemo(() => {
     if(!selectedWorkflowCourse) return [];
     return workflowRows.filter((r:any)=> `${r.course_code}|${r.level}|${r.session}|${r.semester}` === selectedWorkflowCourse).filter((r:any)=>{ if(!workflowSearch) return true; const t = workflowSearch.toLowerCase(); return (r.matric_no||'').toLowerCase().includes(t) || (r.full_name||'').toLowerCase().includes(t); });
@@ -197,19 +253,19 @@ export const ExamOfficerDashboard: React.FC = () => {
     const reason = prompt('Enter reason to return to Lecturer:'); if(!reason) return; localStorage.setItem('lcns_exam_vet_status', 'RETURNED_TO_LECTURER'); localStorage.setItem('lcns_exam_return_reason', reason); localStorage.setItem('lcns_exam_return_date', new Date().toISOString()); localStorage.setItem('lcns_results_returned_to_lecturer', JSON.stringify({reason, date: new Date().toISOString(), by: displayName})); setVetStatus('RETURNED_TO_LECTURER'); StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_RETURN_TO_LECTURER',`Exam Officer ${displayName} returned result to Lecturer: ${reason}`); alert(`↩️ Returned to Lecturer. Reason: ${reason}`);
   };
   const downloadMasterPDF = () => {
-    const rows = examSubmissions.map((r:any)=>{ const score = Number(r.score ?? r.total_score ?? 0); const unit = getUnitForResult(r); const { grade, point } = getGradePoint(score); const qp = (point * unit).toFixed(1); return `<tr><td>${r.matricNo||r.matric_no}</td><td>${r.fullName||''}</td><td>${r.courseCode||r.course_code}</td><td>${unit}</td><td><b>${score}</b></td><td>${grade}</td><td>${point.toFixed(1)}</td><td>${qp}</td><td>${gpaByMatric[r.matricNo||r.matric_no]?.gpa ?? '-'}</td></tr>`; }).join('');
-    const html = `<html><head><style>body{font-family:Arial; font-size:10px;} table{width:100%; border-collapse:collapse;} th,td{border:1px solid #000; padding:4px; text-align:center;} th{background:#0a4d2e; color:#fff;} .header{text-align:center; border-bottom:3px solid #000;}</style></head><body><div class="header"><h2>LABE COLLEGE - EXAM OFFICER VETTED - ${levelFilter}</h2><p>Exam Officer: ${displayName} | Status: ${vetStatus} | Grading: NBTE 4.0 Scale (A=4.0, AB=3.5, B=3.0, BC=2.5, C=2.0, CD=1.5, D=1.0, F=0)</p></div><table><tr><th>Matric</th><th>Name</th><th>Course</th><th>Unit</th><th>Total</th><th>Grade</th><th>Point</th><th>QP</th><th>CGPA</th></tr>${rows}</table></body></html>`;
+    const rows = examSubmissions.map((r:any)=>{ const score = Number(r.score ?? r.total_score ?? 0); const unit = getUnitForResult(r); const { grade, point } = getGradeForResult(score, r); const qp = (point * unit).toFixed(1); return `<tr><td>${r.matricNo||r.matric_no}</td><td>${r.fullName||''}</td><td>${r.courseCode||r.course_code}</td><td>${unit}</td><td><b>${score}</b></td><td>${grade}</td><td>${point.toFixed(1)}</td><td>${qp}</td><td>${gpaByMatric[r.matricNo||r.matric_no]?.gpa ?? '-'}</td></tr>`; }).join('');
+    const html = `<html><head><style>body{font-family:Arial; font-size:10px;} table{width:100%; border-collapse:collapse;} th,td{border:1px solid #000; padding:4px; text-align:center;} th{background:#0a4d2e; color:#fff;} .header{text-align:center; border-bottom:3px solid #000;}</style></head><body><div class="header"><h2>LABE COLLEGE - EXAM OFFICER VETTED - ${levelFilter}</h2><p>Exam Officer: ${displayName} | Status: ${vetStatus} | Core: Pass 50 (A=4.0, AB=3.5, B=3.0, F=0) | General: Pass 40 (A=4.0, AB=3.5, B=3.0, BC=2.5, C=2.0, F=0)</p></div><table><tr><th>Matric</th><th>Name</th><th>Course</th><th>Unit</th><th>Total</th><th>Grade</th><th>Point</th><th>QP</th><th>CGPA</th></tr>${rows}</table></body></html>`;
     const win = window.open('', '_blank'); if(win){ win.document.write(html); win.document.close(); win.focus(); setTimeout(()=>win.print(), 500); }
   };
   const downloadMasterExcel = () => {
-    let csv = 'Matric,Name,Course,Unit,Total,Grade,GradePoint,QualityPoint,CGPA\n';
-    examSubmissions.forEach((r:any)=>{ const score = Number(r.score ?? r.total_score ?? 0); const unit = getUnitForResult(r); const { grade, point } = getGradePoint(score); const qp = point * unit; const cgpa = gpaByMatric[r.matricNo||r.matric_no]?.gpa ?? ''; csv += `"${r.matricNo||r.matric_no}","${r.fullName||''}","${r.courseCode||r.course_code}","${unit}","${score}","${grade}","${point}","${qp}","${cgpa}"\n`; });
+    let csv = 'Matric,Name,Course,Unit,Total,Grade,GradePoint,QualityPoint,CGPA,PassMark\n';
+    examSubmissions.forEach((r:any)=>{ const score = Number(r.score ?? r.total_score ?? 0); const unit = getUnitForResult(r); const { grade, point } = getGradeForResult(score, r); const qp = point * unit; const cgpa = gpaByMatric[r.matricNo||r.matric_no]?.gpa ?? ''; csv += `"${r.matricNo||r.matric_no}","${r.fullName||''}","${r.courseCode||r.course_code}","${unit}","${score}","${grade}","${point}","${qp}","${cgpa}","${getPassMarkForResult(r)}"\n`; });
     const blob = new Blob([csv], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `ExamOfficer_Master_${new Date().toISOString().slice(0,10)}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a);
   };
   const filteredVet = examSubmissions.filter((r:any)=>{ if(selectedMatricForGPA !== 'ALL' && (r.matricNo||r.matric_no) !== selectedMatricForGPA) return false; if(!searchVet) return true; const term = searchVet.toLowerCase(); return (r.matricNo||r.matric_no||'').toLowerCase().includes(term) || (r.fullName||'').toLowerCase().includes(term) || (r.courseCode||r.course_code||'').toLowerCase().includes(term); });
   const filteredStudents = students.filter((s: any) => { if (levelFilter !== 'ALL' && s.level !== levelFilter) return false; if (!searchBiodata) return true; return `${s.fullName} ${s.matricNo}`.toLowerCase().includes(searchBiodata.toLowerCase()); });
   const filteredIndividual = students.filter((s: any) => { if (!searchIndividual) return true; const term = searchIndividual.toLowerCase().trim(); return s.fullName.toLowerCase().includes(term) || s.matricNo.toLowerCase().includes(term); });
-  const handleCreateCourse = (e: React.FormEvent) => { e.preventDefault(); if (!code || !title) return; const newCourse: Course = { id: 'crs-' + Date.now(), code: code.toUpperCase(), title, units, level, semester, department: 'Nursing Sciences', lecturerName, }; const updated = [...courses, newCourse]; StorageService.saveCourses(updated); setCourses(updated); StorageService.logAction(displayEmail, displayRole,'ADD_COURSE',`Allocated course ${code}: ${title} to ${lecturerName}`); setCode(''); setTitle(''); setShowAddCourse(false); };
+  const handleCreateCourse = (e: React.FormEvent) => { e.preventDefault(); if (!code || !title) return; const newCourse: any = { id: 'crs-' + Date.now(), code: code.toUpperCase(), course_code: code.toUpperCase(), title, course_title: title, units, credit_unit: units, level, semester, department: 'Nursing Sciences', lecturerName, lecturer_name: lecturerName, is_core: isCoreNewCourse, course_type: isCoreNewCourse ? 'CORE' : 'GENERAL' }; const updated = [...courses, newCourse]; StorageService.saveCourses(updated); setCourses(updated as any); StorageService.logAction(displayEmail, displayRole,'ADD_COURSE',`Allocated course ${code}: ${title} to ${lecturerName} - ${isCoreNewCourse ? 'CORE 50' : 'GENERAL 40'}`); setCode(''); setTitle(''); setIsCoreNewCourse(false); setShowAddCourse(false); };
   const filteredUsers = users.filter((u:any)=> u.role==='STUDENT').filter((u:any)=>{ if(!userSearch) return true; const t=userSearch.toLowerCase(); return (u.fullName||'').toLowerCase().includes(t) || (u.matricNumber||u.matric_no||'').toLowerCase().includes(t) || (u.phone||'').toLowerCase().includes(t) || (u.sex||'').toLowerCase().includes(t); });
   const currentGPA = selectedMatricForGPA === 'ALL' ? null : gpaByMatric[selectedMatricForGPA];
 
@@ -220,7 +276,7 @@ export const ExamOfficerDashboard: React.FC = () => {
           <div>
             <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300 bg-emerald-800 px-3 py-1 rounded-full">EXAM OFFICER • {displayRole} • {displayEmail} • Students: {filteredUsers.length} • Courses: {courses.length} • Carryovers: {carryoverList.length}</span>
             <h1 className="text-2xl sm:text-3xl font-black uppercase mt-2">{displayName}</h1>
-            <p className="text-xs text-emerald-200">Exam Officer — First Approval for Course Registration — First Vetting for Results — Then HOD — Backend: {users.length}</p>
+            <p className="text-xs text-emerald-200">Exam Officer — First Approval for Course Registration — First Vetting for Results — Then HOD — Backend: {users.length} | 🔴 Core Pass 50 | 🟢 General Pass 40</p>
             {workflowStatus && <div className="mt-3 p-3 bg-emerald-500/20 border border-emerald-400 rounded-xl text-xs font-bold">{workflowStatus}</div>}
           </div>
           <button onClick={() => setShowAddCourse(true)} className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black rounded-xl shadow-md"><Plus className="w-4 h-4"/><span>Allocate New Course</span></button>
@@ -240,7 +296,6 @@ export const ExamOfficerDashboard: React.FC = () => {
         <button onClick={() => setActiveTab('individual_result')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='individual_result'?'bg-slate-900 text-white shadow ring-2 ring-amber-400':'bg-amber-50 border-2 border-amber-400 text-amber-900'}`}><Printer className="w-4 h-4"/><span>🖨️ Print Result</span></button>
       </div>
 
-      {/* ===== FIXED COURSE REGISTRATION TAB ===== */}
       {activeTab==='course_reg' && (
         <div className="bg-white rounded-3xl border-2 border-blue-400 p-6 space-y-4">
           <div className="bg-blue-50 border-2 border-blue-300 p-4 rounded-xl">
@@ -271,7 +326,7 @@ export const ExamOfficerDashboard: React.FC = () => {
         <div className="bg-white rounded-3xl border-2 border-red-400 p-6 space-y-4">
           <div className="bg-red-50 border-2 border-red-300 p-4 rounded-xl">
             <h2 className="text-lg font-black text-red-900">🔴 CARRYOVERS — Latest Attempt is F — Must Re-register Next Year</h2>
-            <p className="text-xs font-bold mt-1">Rule: Old F is NEVER deleted. New attempt is added. Latest attempt counts for CGPA. Student cannot graduate until all carryovers are passed.</p>
+            <p className="text-xs font-bold mt-1">Rule: Old F is NEVER deleted. New attempt is added. Latest attempt counts for CGPA. Student cannot graduate until all carryovers are passed. Core F = below 50, General F = below 40.</p>
             <p className="text-xs mt-1">Total carryovers: <b>{carryoverList.length}</b> | Students affected: <b>{new Set(carryoverList.map((r:any)=>r.matric_no)).size}</b></p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -280,12 +335,13 @@ export const ExamOfficerDashboard: React.FC = () => {
             <div className="flex items-center gap-2 bg-slate-50 border rounded-xl px-3 flex-1 min-w-[200px]"><Search className="w-4 h-4"/><input value={carryoverSearch} onChange={e=>setCarryoverSearch(e.target.value)} placeholder="Search Matric / Name / Course" className="py-2 text-xs font-bold outline-none bg-transparent w-full"/></div>
           </div>
           {filteredCarryovers.length===0 && <div className="p-8 text-center text-gray-500 text-sm">✅ No carryovers — all students passed latest attempt.</div>}
-          <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-red-900 text-white"><tr><th className="p-2">Matric</th><th className="p-2 text-left">Name</th><th className="p-2">Course</th><th className="p-2">Failed Session</th><th className="p-2">Total</th><th className="p-2">Attempt</th><th className="p-2">Action Needed</th></tr></thead><tbody>
+          <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-red-900 text-white"><tr><th className="p-2">Matric</th><th className="p-2 text-left">Name</th><th className="p-2">Course</th><th className="p-2">Pass Mark</th><th className="p-2">Failed Session</th><th className="p-2">Total</th><th className="p-2">Attempt</th><th className="p-2">Action Needed</th></tr></thead><tbody>
             {filteredCarryovers.map((r:any)=>(
               <tr key={`${r.matric_no}-${r.course_code}`} className="border-b bg-red-50/50">
                 <td className="p-2 font-mono font-bold">{r.matric_no}</td>
                 <td className="p-2 font-bold">{r.full_name}<div><span className="px-2 py-0.5 bg-red-600 text-white rounded-full text-[10px] font-black">🔴 CARRYOVER - Attempt {r.attempt}</span></div></td>
                 <td className="p-2 font-mono font-bold">{r.course_code}<div className="text-[10px] font-normal">{r.course_title}</div></td>
+                <td className="p-2 text-center font-black">{getPassMarkForResult(r)}</td>
                 <td className="p-2 text-center">{r.session} • {r.semester}</td>
                 <td className="p-2 text-center font-black">{r.total_score} (F)</td>
                 <td className="p-2 text-center font-black">{r.attempt}</td>
@@ -301,7 +357,7 @@ export const ExamOfficerDashboard: React.FC = () => {
           <div className="bg-purple-50 border-2 border-purple-300 p-4 rounded-xl">
             <h2 className="text-lg font-black text-purple-900">📥 Scoresheets From Lecturer — Waiting For Exam Officer</h2>
             <p className="text-xs font-bold mt-1">Flow: Lecturer SUBMIT → Exam Officer APPROVES → HOD → Registrar → Published</p>
-            <p className="text-xs mt-1">Total waiting: <b>{workflowRows.length} results</b> in <b>{workflowGroups.length} courses</b> | CA + Exam + Total + Grade auto-calculated by Supabase</p>
+            <p className="text-xs mt-1">Total waiting: <b>{workflowRows.length} results</b> in <b>{workflowGroups.length} courses</b> | 🔴 Core Pass 50 | 🟢 General Pass 40</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button onClick={()=>{loadFromLecturer(); loadCarryoverHistory();}} className="px-4 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-black">🔄 Refresh From Lecturer</button>
@@ -315,7 +371,7 @@ export const ExamOfficerDashboard: React.FC = () => {
               {workflowGroups.map((g:any)=>(
                 <button key={g.key} onClick={()=>setSelectedWorkflowCourse(g.key)} className={`w-full text-left p-3 rounded-xl border-2 text-xs ${selectedWorkflowCourse===g.key?'bg-purple-700 text-white border-purple-700':'bg-white border-purple-200'}`}>
                   <p className="font-mono font-black">{g.course_code} — {g.course_title}</p>
-                  <p>{g.level} • {g.semester} • {g.session} • {g.count} students</p>
+                  <p>{g.level} • {g.semester} • {g.session} • {g.count} students • Pass {g.passMark}</p>
                   <p>✅ Pass: {g.pass} | ❌ Fail: {g.fail} | 🔴 Carryovers: {g.carry}</p>
                 </button>
               ))}
@@ -328,18 +384,20 @@ export const ExamOfficerDashboard: React.FC = () => {
                     <button onClick={rejectWorkflowCourse} className="px-4 py-2.5 bg-red-700 text-white rounded-xl text-xs font-black">↩️ REJECT THIS COURSE → Lecturer</button>
                     <div className="flex items-center gap-2 bg-slate-50 border rounded-xl px-3 flex-1"><Search className="w-4 h-4"/><input value={workflowSearch} onChange={e=>setWorkflowSearch(e.target.value)} placeholder="Search Matric / Name" className="py-2 text-xs font-bold outline-none bg-transparent w-full"/></div>
                   </div>
-                  <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-purple-900 text-white"><tr><th className="p-2">Matric</th><th className="p-2 text-left">Name</th><th className="p-2">CA</th><th className="p-2">Exam</th><th className="p-2">Total</th><th className="p-2">Grade</th><th className="p-2">Point</th><th className="p-2">Action</th></tr></thead><tbody>
+                  <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-purple-900 text-white"><tr><th className="p-2">Matric</th><th className="p-2 text-left">Name</th><th className="p-2">CA</th><th className="p-2">Exam</th><th className="p-2">Total</th><th className="p-2">Grade (Corrected)</th><th className="p-2">Point</th><th className="p-2">Pass</th><th className="p-2">Action</th></tr></thead><tbody>
                     {workflowDetailRows.map((r:any)=>{
                       const co = getCarryoverInfo(r.matric_no, r.course_code, r.session);
+                      const corrected = getGradeForResult(Number(r.total_score ?? 0), r);
                       return (
-                      <tr key={r.id} className={`border-b ${r.grade==='F'?'bg-red-50': co?'bg-amber-50':''}`}>
+                      <tr key={r.id} className={`border-b ${corrected.grade==='F'?'bg-red-50': co?'bg-amber-50':''}`}>
                         <td className="p-2 font-mono font-bold">{r.matric_no}</td>
                         <td className="p-2 font-bold">{r.full_name}{co && <div className="mt-1"><span className="px-2 py-0.5 bg-red-600 text-white rounded-full text-[10px] font-black">🔴 CARRYOVER - Attempt {co.attempt} - Failed: {co.failedSessions.join(', ')}</span></div>}</td>
                         <td className="p-2 text-center">{r.ca_score}</td>
                         <td className="p-2 text-center">{r.exam_score}</td>
                         <td className="p-2 text-center font-black">{r.total_score}</td>
-                        <td className="p-2 text-center font-black">{r.grade}</td>
-                        <td className="p-2 text-center">{r.grade_point}</td>
+                        <td className="p-2 text-center font-black">{corrected.grade}{r.grade && r.grade !== corrected.grade ? ` (Lecturer: ${r.grade})` : ''}</td>
+                        <td className="p-2 text-center">{corrected.point.toFixed(1)}</td>
+                        <td className="p-2 text-center font-black">{getPassMarkForResult(r)}</td>
                         <td className="p-2 text-center"><button onClick={()=>rejectOneStudent(r)} className="px-2 py-1 bg-red-600 text-white rounded text-[10px] font-black">Reject Student</button></td>
                       </tr>
                       );
@@ -391,7 +449,7 @@ export const ExamOfficerDashboard: React.FC = () => {
           <div className="bg-gradient-to-r from-orange-50 to-amber-50 border-2 border-orange-300 p-4 rounded-xl">
             <h2 className="text-lg font-black flex items-center gap-2 text-orange-900"><CheckCircle2 className="w-6 h-6"/> EXAM OFFICER VETTING PANEL — FIRST VETTING</h2>
             <p className="text-xs font-bold mt-1">Flow: Lecturer submits → Exam Officer vets → Forward to HOD → HOD vets → Forward to Registrar → Provost / Senate</p>
-            <p className="text-[11px] font-bold mt-1 text-slate-600">Grading: A (70+) = 4.0 | AB (60-69) = 3.5 | B (50-59) = 3.0 | BC (45-49) = 2.5 | C (40-44) = 2.0 | CD (35-39) = 1.5 | D (30-34) = 1.0 | F (0-29) = 0</p>
+            <p className="text-[11px] font-bold mt-1 text-slate-600">🔴 CORE (Pass 50): A (70+) = 4.0 | AB (60-69) = 3.5 | B (50-59) = 3.0 | F (0-49) = 0 &nbsp; | &nbsp; 🟢 GENERAL (Pass 40): A=4.0 | AB=3.5 | B=3.0 | BC (45-49)=2.5 | C (40-44)=2.0 | F (0-39)=0</p>
             <div className="mt-3 flex flex-wrap gap-2">
               <span className={`px-3 py-1 rounded-full text-xs font-black ${vetStatus==='FORWARDED_TO_HOD'?'bg-green-600 text-white': vetStatus==='RETURNED_TO_LECTURER'?'bg-red-600 text-white':'bg-yellow-400 text-black'}`}>Status: {vetStatus}</span>
               <span className="px-3 py-1 bg-slate-900 text-white rounded-full text-xs font-black">{examSubmissions.length} Records</span>
@@ -430,7 +488,7 @@ export const ExamOfficerDashboard: React.FC = () => {
             <button onClick={handleReturnToExamOfficer} className="px-4 py-2.5 bg-red-700 text-white rounded-xl text-xs font-black flex items-center gap-2"><ArrowLeft className="w-4 h-4"/> Return to Lecturer</button>
           </div>
           <div className="flex items-center gap-2 bg-slate-50 p-3 rounded-xl border"><Search className="w-4 h-4 text-orange-600"/><input value={searchVet} onChange={e=>setSearchVet(e.target.value)} placeholder="Search by Matric, Name, Course" className="flex-1 py-2 text-xs font-bold outline-none bg-transparent"/></div>
-          <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-orange-900 text-white"><tr><th className="p-2">Matric</th><th className="p-2">Name</th><th className="p-2">Course</th><th className="p-2">Unit</th><th className="p-2">Total</th><th className="p-2">Grade</th><th className="p-2">Point</th><th className="p-2">QP</th><th className="p-2">CGPA</th><th className="p-2">Manual</th></tr></thead><tbody>{filteredVet.map((r:any, idx:number)=>{ const score = Number(r.score ?? r.total_score ?? 0); const unit = getUnitForResult(r); const { grade, point } = getGradePoint(score); const qp = point * unit; const cgpa = gpaByMatric[r.matricNo||r.matric_no]?.gpa; const isEditing = editingId === (r.id||r.scoreId||idx.toString()); return (<tr key={idx} className={`border-b ${grade==='F'?'bg-red-50':''}`}><td className="p-2 font-mono font-bold">{r.matricNo||r.matric_no}</td><td className="p-2 font-bold">{r.fullName||''}</td><td className="p-2 font-mono">{r.courseCode||r.course_code}</td><td className="p-2 text-center">{unit}</td><td className="p-2 text-center font-black">{isEditing ? <input type="number" value={editScore} onChange={e=>setEditScore(Number(e.target.value))} className="w-16 border-2 border-blue-500 rounded p-1 text-center"/> : score}</td><td className="p-2 text-center font-bold">{grade}</td><td className="p-2 text-center">{point.toFixed(1)}</td><td className="p-2 text-center font-bold">{qp.toFixed(1)}</td><td className="p-2 text-center font-black text-emerald-700">{cgpa != null ? cgpa.toFixed(2) : '-'}</td><td className="p-2 text-center">{isEditing ? <div className="flex gap-1"><button onClick={()=>handleManualCorrection(r.id||r.scoreId||idx.toString())} className="px-2 py-1 bg-green-600 text-white rounded text-[10px] font-black">Save</button><button onClick={()=>setEditingId(null)} className="px-2 py-1 bg-slate-200 rounded text-[10px]">Cancel</button></div> : <button onClick={()=>{setEditingId(r.id||r.scoreId||idx.toString()); setEditScore(score);}} className="px-2 py-1 bg-amber-500 text-black rounded text-[10px] font-black">Edit</button>}</td></tr>); })}</tbody></table></div>
+          <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-orange-900 text-white"><tr><th className="p-2">Matric</th><th className="p-2">Name</th><th className="p-2">Course</th><th className="p-2">Type / Pass</th><th className="p-2">Unit</th><th className="p-2">Total</th><th className="p-2">Grade</th><th className="p-2">Point</th><th className="p-2">QP</th><th className="p-2">CGPA</th><th className="p-2">Manual</th></tr></thead><tbody>{filteredVet.map((r:any, idx:number)=>{ const score = Number(r.score ?? r.total_score ?? 0); const unit = getUnitForResult(r); const { grade, point } = getGradeForResult(score, r); const qp = point * unit; const cgpa = gpaByMatric[r.matricNo||r.matric_no]?.gpa; const isEditing = editingId === (r.id||r.scoreId||idx.toString()); return (<tr key={idx} className={`border-b ${grade==='F'?'bg-red-50':''}`}><td className="p-2 font-mono font-bold">{r.matricNo||r.matric_no}</td><td className="p-2 font-bold">{r.fullName||''}</td><td className="p-2 font-mono">{r.courseCode||r.course_code}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${getPassMarkForResult(r)===50?'bg-red-100 text-red-800':'bg-green-100 text-green-800'}`}>{getPassMarkForResult(r)===50?'CORE 50':'GEN 40'}</span></td><td className="p-2 text-center">{unit}</td><td className="p-2 text-center font-black">{isEditing ? <input type="number" value={editScore} onChange={e=>setEditScore(Number(e.target.value))} className="w-16 border-2 border-blue-500 rounded p-1 text-center"/> : score}</td><td className="p-2 text-center font-bold">{grade}</td><td className="p-2 text-center">{point.toFixed(1)}</td><td className="p-2 text-center font-bold">{qp.toFixed(1)}</td><td className="p-2 text-center font-black text-emerald-700">{cgpa != null ? cgpa.toFixed(2) : '-'}</td><td className="p-2 text-center">{isEditing ? <div className="flex gap-1"><button onClick={()=>handleManualCorrection(r.id||r.scoreId||idx.toString())} className="px-2 py-1 bg-green-600 text-white rounded text-[10px] font-black">Save</button><button onClick={()=>setEditingId(null)} className="px-2 py-1 bg-slate-200 rounded text-[10px]">Cancel</button></div> : <button onClick={()=>{setEditingId(r.id||r.scoreId||idx.toString()); setEditScore(score);}} className="px-2 py-1 bg-amber-500 text-black rounded text-[10px] font-black">Edit</button>}</td></tr>); })}</tbody></table></div>
         </div>
       )}
 
@@ -448,8 +506,8 @@ export const ExamOfficerDashboard: React.FC = () => {
         </div>
       ) : activeTab==='admissions_all' ? <AdminAdmissionManager currentUser={currentUser} /> : activeTab==='courses' ? (
         <div className="bg-white rounded-3xl border p-6">
-          <p className="text-xs font-bold mb-3 bg-blue-50 border p-2 rounded">Courses from Admin + Registrar assignments — Title, Code, Unit, Lecturer</p>
-          <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead className="bg-slate-900 text-white font-bold"><tr><th className="p-3">Code</th><th className="p-3">Title</th><th className="p-3 text-center">Units</th><th className="p-3">Level</th><th className="p-3">Semester</th><th className="p-3">Lecturer Assigned by Registrar</th></tr></thead><tbody>{courses.map((c:any)=><tr key={c.id} className="border-b"><td className="p-3 font-mono font-bold">{getCode(c)}</td><td className="p-3 font-bold">{getTitle(c)}</td><td className="p-3 text-center font-black">{getUnit(c)}</td><td className="p-3">{c.level}</td><td className="p-3">{c.semester}</td><td className="p-3">{getLecturer(c)}</td></tr>)}</tbody></table></div>
+          <p className="text-xs font-bold mb-3 bg-blue-50 border p-2 rounded">Courses from Admin + Registrar assignments — Title, Code, Unit, Lecturer — 🔴 Core Pass 50 | 🟢 General Pass 40 — Change Type here, it saves to Supabase.</p>
+          <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead className="bg-slate-900 text-white font-bold"><tr><th className="p-3">Code</th><th className="p-3">Title</th><th className="p-3 text-center">Units</th><th className="p-3 text-center">Type / Pass</th><th className="p-3">Level</th><th className="p-3">Semester</th><th className="p-3">Lecturer Assigned by Registrar</th></tr></thead><tbody>{courses.map((c:any)=><tr key={c.id} className="border-b"><td className="p-3 font-mono font-bold">{getCode(c)}</td><td className="p-3 font-bold">{getTitle(c)}</td><td className="p-3 text-center font-black">{getUnit(c)}</td><td className="p-3 text-center"><select value={isCoreCourse(c) ? 'CORE' : 'GENERAL'} onChange={e=>handleSetCourseType(c, e.target.value)} className={`p-2 border-2 rounded-lg text-xs font-black ${isCoreCourse(c)?'bg-red-100 border-red-400 text-red-800':'bg-green-100 border-green-400 text-green-800'}`}><option value="GENERAL">General - Pass 40</option><option value="CORE">Nursing Core - Pass 50</option></select></td><td className="p-3">{c.level}</td><td className="p-3">{c.semester}</td><td className="p-3">{getLecturer(c)}</td></tr>)}</tbody></table></div>
           {courses.length===0 && <p className="p-6 text-center text-gray-500">No courses yet — Admin needs to add courses, Registrar assigns lecturer.</p>}
         </div>
       ) : null}
@@ -462,6 +520,7 @@ export const ExamOfficerDashboard: React.FC = () => {
               <div><label className="block font-bold mb-1">Course Code *</label><input type="text" required value={code} onChange={e=>setCode(e.target.value)} className="w-full p-2.5 bg-slate-50 border rounded-xl text-xs uppercase"/></div>
               <div><label className="block font-bold mb-1">Course Title *</label><input type="text" required value={title} onChange={e=>setTitle(e.target.value)} className="w-full p-2.5 bg-slate-50 border rounded-xl text-xs"/></div>
               <div className="grid grid-cols-2 gap-3"><div><label className="block font-bold mb-1">Units</label><input type="number" min="1" max="6" value={units} onChange={e=>setUnits(Number(e.target.value))} className="w-full p-2.5 bg-slate-50 border rounded-xl text-xs font-bold"/></div><div><label className="block font-bold mb-1">Level</label><select value={level} onChange={e=>setLevel(e.target.value)} className="w-full p-2.5 bg-slate-50 border rounded-xl text-xs"><option>ND 1</option><option>ND 2</option><option>HND 1</option><option>HND 2</option></select></div></div>
+              <div><label className="block font-bold mb-1">Course Type * — Pass Mark</label><select value={isCoreNewCourse ? 'CORE' : 'GENERAL'} onChange={e=>setIsCoreNewCourse(e.target.value==='CORE')} className={`w-full p-2.5 border-2 rounded-xl text-xs font-black ${isCoreNewCourse?'bg-red-100 border-red-400 text-red-800':'bg-green-100 border-green-400 text-green-800'}`}><option value="GENERAL">General Course — Pass Mark 40</option><option value="CORE">Nursing Core Course — Pass Mark 50</option></select><p className="text-[11px] mt-1 text-gray-500">{isCoreNewCourse ? '🔴 Core: Score 45 = F, Carryover. Score 50 = B, Pass.' : '🟢 General: Score 45 = C, Pass. Score 40 = C, Pass.'}</p></div>
               <div><label className="block font-bold mb-1">Lecturer *</label><input type="text" required value={lecturerName} onChange={e=>setLecturerName(e.target.value)} className="w-full p-2.5 bg-slate-50 border rounded-xl text-xs"/></div>
               <div className="pt-3 flex justify-end gap-2"><button type="button" onClick={()=>setShowAddCourse(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-xl font-bold">Cancel</button><button type="submit" className="px-4 py-2 bg-emerald-800 hover:bg-emerald-900 text-white rounded-xl font-bold">Save</button></div>
             </form>
