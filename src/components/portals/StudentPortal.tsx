@@ -67,6 +67,7 @@ const useSenateRatification = (session: string, semester: string) => {
   return senateData;
 };
 
+// ===== CBT - STUDENT TAKES EXAM + SUBMITS TO BACKEND SO LECTURER SEES SCORE =====
 const ApplicantDashboardCBT = ({ applicant }: { applicant: any }) => {
   const [showExam, setShowExam] = useState(false);
   const [selectedExam, setSelectedExam] = useState<any>(null);
@@ -75,25 +76,133 @@ const ApplicantDashboardCBT = ({ applicant }: { applicant: any }) => {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [timeLeft, setTimeLeft] = useState(2400);
   const [attempts, setAttempts] = useState<any[]>(() => { try { return JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]'); } catch { return []; } });
-  const [tabSwitches, setTabSwitches] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+
   useEffect(() => {
-    const loadAll = () => {
+    const loadAll = async () => {
       try {
         const e1 = JSON.parse(localStorage.getItem('lcns_cbt_exams') || '[]'); const e2 = JSON.parse(localStorage.getItem('lcns_applicant_exams') || '[]'); setCbtExams([...e1, ...e2]);
         const q1 = JSON.parse(localStorage.getItem('lcns_cbt_questions') || '[]'); const q2 = JSON.parse(localStorage.getItem('lcns_entrance_questions') || '[]'); setQuestions([...q1, ...q2]);
         setAttempts(JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]'));
+        // also try backend attempts for this student
+        try { const { data } = await supabase.from('cbt_attempts').select('*').eq('student_email', (applicant.email || '').toLowerCase()); if (data && data.length > 0) setAttempts(data); } catch {}
       } catch {}
     };
     loadAll(); window.addEventListener('lcns_storage_update', loadAll);
     return () => window.removeEventListener('lcns_storage_update', loadAll);
   }, []);
+
+  useEffect(() => {
+    if (!showExam) return;
+    setTimeLeft((selectedExam?.duration_minutes || 40) * 60);
+    const iv = setInterval(() => setTimeLeft(t => { if (t <= 1) { clearInterval(iv); return 0; } return t - 1; }), 1000);
+    return () => clearInterval(iv);
+  }, [showExam, selectedExam]);
+
+  const submitCbt = async () => {
+    if (!selectedExam) return;
+    if (!confirm('Submit CBT now? You cannot change answers after.')) return;
+    setSubmitting(true);
+    try {
+      const examQs = questions.filter((q: any) => q.exam_id === selectedExam.id);
+      // If lecturer saved questions inside exam object (not in separate table), use those
+      const qs = examQs.length > 0 ? examQs : (selectedExam.questions || []);
+      let score = 0; let total = 0;
+      qs.forEach((q: any) => { const m = q.marks || 10; total += m; if (answers[q.id] === q.correct_option) score += m; });
+      if (total === 0) total = 100;
+      const cleanEmail = (applicant.email || '').toLowerCase();
+      const row = { id: `ATT-${Date.now()}`, exam_id: selectedExam.id, exam_title: selectedExam.title, course_code: selectedExam.course_code, student_email: cleanEmail, student_name: applicant.fullName || applicant.name || '', matric_no: applicant.matricNo || applicant.matric_no || '', score, total_marks: total, answers, submitted_at: new Date().toISOString() };
+      const { error } = await supabase.from('cbt_attempts').insert(row);
+      if (error) alert('CBT backend save failed: ' + error.message + ' - still saved locally, tell lecturer to run SQL for cbt_attempts table');
+      const all = JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]'); localStorage.setItem('lcns_cbt_attempts', JSON.stringify([row, ...all]));
+      setAttempts([row, ...attempts]);
+      alert(`✅ CBT Submitted! Score: ${score}/${total} - Lecturer can now see it in CBT Results.`);
+      window.dispatchEvent(new Event('lcns_storage_update')); setShowExam(false); setSelectedExam(null); setAnswers({});
+    } catch (e: any) { alert('Submit failed: ' + e.message); }
+    setSubmitting(false);
+  };
+
+  if (showExam && selectedExam) {
+    const qs = questions.filter((q: any) => q.exam_id === selectedExam.id);
+    const showQs = qs.length > 0 ? qs : (selectedExam.questions || []);
+    const mins = Math.floor(timeLeft / 60); const secs = timeLeft % 60;
+    return (
+      <div className="bg-white rounded-3xl border-2 p-5 space-y-4">
+        <div className="flex justify-between items-center"><div><h3 className="font-black">{selectedExam.title} - {selectedExam.course_code}</h3><p className="text-xs text-gray-500">Answer all questions, then Submit. Lecturer will see your score immediately.</p></div><span className="bg-red-600 text-white px-3 py-1 rounded-full font-black text-sm">⏰ {mins}:{String(secs).padStart(2, '0')}</span></div>
+        {showQs.map((q: any, idx: number) => (
+          <div key={q.id || idx} className="border-2 rounded-2xl p-4 bg-slate-50">
+            <p className="font-black text-sm">Q{idx + 1}. {q.question_text}</p>
+            <div className="grid gap-2 mt-2">
+              {['A', 'B', 'C', 'D'].map(opt => {
+                const txt = q[`option_${opt.toLowerCase()}`]; if (!txt && opt !== 'A' && opt !== 'B') return null;
+                return <label key={opt} className={`border-2 rounded-xl p-2.5 flex gap-2 cursor-pointer text-sm ${answers[q.id] === opt ? 'border-emerald-600 bg-emerald-50 font-bold' : 'bg-white'}`}><input type="radio" name={`q-${q.id}`} checked={answers[q.id] === opt} onChange={() => setAnswers({ ...answers, [q.id]: opt })} /> <b>{opt}.</b> {txt}</label>;
+              })}
+            </div>
+          </div>
+        ))}
+        {showQs.length === 0 && <p className="text-center text-gray-500 py-6">No questions in this exam yet. Lecturer is still adding questions.</p>}
+        <div className="flex gap-2"><button onClick={() => { setShowExam(false); setSelectedExam(null); }} className="flex-1 bg-slate-200 py-3 rounded-xl font-black">Cancel</button><button onClick={submitCbt} disabled={submitting} className="flex-1 bg-emerald-700 text-white py-3 rounded-xl font-black disabled:opacity-50">{submitting ? 'Submitting...' : '✅ SUBMIT CBT NOW'}</button></div>
+      </div>
+    );
+  }
+
   return (
     <div className="bg-white rounded-3xl border-2 p-5">
-      <h3 className="font-black">🎓 CBT Exams - Applicant</h3>
-      {cbtExams.map((e: any) => (
-        <div key={e.id} className="border-2 rounded-2xl p-3 mt-2 flex justify-between"><div><p className="font-black text-sm">{e.title} - {e.course_code}</p><p className="text-xs text-gray-500">{e.duration_minutes} mins</p></div><button onClick={() => { setSelectedExam(e); setShowExam(true); }} className="px-3 py-1.5 bg-emerald-700 text-white rounded-xl text-xs font-black">Start Exam</button></div>
-      ))}
-      {cbtExams.length === 0 && <p className="text-center text-gray-500 py-4 text-sm">No CBT exam yet.</p>}
+      <h3 className="font-black">🎓 CBT Exams</h3>
+      <p className="text-xs text-gray-500">When lecturer publishes a CBT, it appears here. Submit it and lecturer sees your score in CBT Results.</p>
+      {cbtExams.filter((e: any) => e.is_published !== false).map((e: any) => {
+        const done = attempts.find((a: any) => a.exam_id === e.id);
+        return (
+          <div key={e.id} className="border-2 rounded-2xl p-3 mt-2 flex justify-between items-center"><div><p className="font-black text-sm">{e.title} - {e.course_code}</p><p className="text-xs text-gray-500">{e.duration_minutes || 40} mins • {e.questions?.length || ''} Questions {done ? `• ✅ Submitted: ${done.score}/${done.total_marks}` : ''}</p></div>
+          {done ? <span className="px-3 py-1.5 bg-emerald-100 text-emerald-800 rounded-xl text-xs font-black">✅ Done {done.score}/{done.total_marks}</span> : <button onClick={() => { setSelectedExam(e); setShowExam(true); setAnswers({}); }} className="px-3 py-1.5 bg-emerald-700 text-white rounded-xl text-xs font-black">Start Exam</button>}</div>
+        );
+      })}
+      {cbtExams.filter((e: any) => e.is_published !== false).length === 0 && <p className="text-center text-gray-500 py-4 text-sm">No CBT exam yet. Lecturer will publish soon.</p>}
+    </div>
+  );
+};
+
+// ===== NEW: STUDENT ASSIGNMENTS - SEE LECTURER ASSIGNMENT + SUBMIT =====
+const StudentAssignments = ({ studentEmail, matricNo, studentName }: any) => {
+  const [list, setList] = useState<any[]>([]); const [subs, setSubs] = useState<any[]>([]);
+  const [answer, setAnswer] = useState<Record<string, string>>({}); const [file, setFile] = useState<Record<string, File | null>>({});
+  const [loading, setLoading] = useState(false);
+  const load = async () => {
+    let a: any[] = []; try { const { data } = await supabase.from('assignments').select('*').order('created_at', { ascending: false }); if (data && data.length > 0) a = data; } catch {}
+    if (a.length === 0) a = JSON.parse(localStorage.getItem('lcns_assignments') || '[]');
+    setList(a);
+    let s: any[] = []; try { const { data } = await supabase.from('assignment_submissions').select('*').eq('student_email', (studentEmail || '').toLowerCase()); if (data && data.length > 0) s = data; } catch {}
+    if (s.length === 0) s = JSON.parse(localStorage.getItem('lcns_assignment_submissions') || '[]').filter((x: any) => (x.student_email || '').toLowerCase() === (studentEmail || '').toLowerCase());
+    setSubs(s);
+  };
+  useEffect(() => { load(); const h = () => load(); window.addEventListener('lcns_storage_update', h); const iv = setInterval(load, 5000); return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); }; }, []);
+  const submit = async (a: any) => {
+    setLoading(true);
+    try {
+      let fileUrl = ''; let fileName = '';
+      if (file[a.id]) { fileName = `${a.course_code}_${Date.now()}_${file[a.id]!.name.replace(/\s/g, '_')}`; const { error } = await supabase.storage.from('assignment_submissions').upload(fileName, file[a.id]!); if (error) { alert('File failed: ' + error.message); setLoading(false); return; } const { data: pub } = supabase.storage.from('assignment_submissions').getPublicUrl(fileName); fileUrl = pub.publicUrl; }
+      const row = { id: `SUB-${Date.now()}`, assignment_id: a.id, assignment_title: a.title, course_code: a.course_code, student_email: (studentEmail || '').toLowerCase(), student_name: studentName, matric_no: matricNo, answer_text: answer[a.id] || '', file_url: fileUrl, file_name: fileName, status: 'SUBMITTED', submitted_at: new Date().toISOString() };
+      const { error } = await supabase.from('assignment_submissions').insert(row); if (error) alert('Submit failed: ' + error.message);
+      const all = JSON.parse(localStorage.getItem('lcns_assignment_submissions') || '[]'); localStorage.setItem('lcns_assignment_submissions', JSON.stringify([row, ...all]));
+      alert('✅ Assignment Submitted! Lecturer will see it + grade you.'); window.dispatchEvent(new Event('lcns_storage_update')); load();
+    } catch (e: any) { alert('Submit failed: ' + e.message); }
+    setLoading(false);
+  };
+  return (
+    <div className="bg-white rounded-3xl border-2 border-orange-300 p-5 space-y-3">
+      <h3 className="font-black">📝 My Assignments ({list.length})</h3>
+      <p className="text-xs text-gray-500">Lecturer uploads assignment here. Download it, answer, submit — lecturer sees it + grades you.</p>
+      {list.map((a: any) => { const mine = subs.find((s: any) => s.assignment_id === a.id); return (
+        <div key={a.id} className="border-2 rounded-2xl p-4 space-y-2">
+          <p className="font-black">{a.title} - {a.course_code} • {a.total_marks} marks • Due: {a.due_date || 'No date'}</p>
+          <p className="text-xs text-gray-600">{a.instructions}</p>
+          <p className="text-xs text-orange-700 font-bold">Lecturer: {a.lecturer_name}</p>
+          {a.file_url && <a href={a.file_url} target="_blank" className="text-blue-700 underline text-xs font-black">⬇️ Download Assignment File</a>}
+          {mine ? <p className="bg-emerald-50 border border-emerald-300 p-2 rounded-xl text-xs font-black">✅ Submitted • Status: {mine.status} {mine.score !== null && mine.score !== undefined ? `• Score: ${mine.score}/${a.total_marks}` : '• Awaiting grading'}</p> : (
+            <div className="space-y-2"><textarea value={answer[a.id] || ''} onChange={e => setAnswer({ ...answer, [a.id]: e.target.value })} placeholder="Type your answer here..." className="w-full p-2 border-2 rounded-xl text-xs" rows={3} /><input type="file" onChange={e => setFile({ ...file, [a.id]: e.target.files?.[0] || null })} className="p-2 border-2 rounded-xl text-xs" /><button onClick={() => submit(a)} disabled={loading} className="w-full bg-orange-700 text-white py-2.5 rounded-xl font-black text-xs disabled:opacity-50">{loading ? 'Submitting...' : '📤 SUBMIT ASSIGNMENT'}</button></div>
+          )}
+        </div> ); })}
+      {list.length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No assignment yet. Lecturer will upload soon.</p>}
     </div>
   );
 };
@@ -234,7 +343,7 @@ export const StudentPortal: React.FC = () => {
   const allCourses = StorageService.getCourses() || [];
   const allResults = StorageService.getResults() || [];
   const allPayments = StorageService.getPayments() || [];
-  const [activeTab, setActiveTab] = useState<'courses' | 'results' | 'fees' | 'idcard' | 'cbt' | 'transcript' | 'materials' | 'register'>('courses');
+  const [activeTab, setActiveTab] = useState<'courses' | 'results' | 'fees' | 'idcard' | 'cbt' | 'transcript' | 'materials' | 'register' | 'assignments'>('courses');
   const [selectedSemester, setSelectedSemester] = useState<'First' | 'Second'>('First');
   const [selectedSession, setSelectedSession] = useState(COLLEGE_CONFIG.CURRENT_SESSION || '2026/2027');
   const [resultComputation, setResultComputation] = useState<any[]>(() => { try { return JSON.parse(localStorage.getItem('lcns_results') || '[]'); } catch { return []; } });
@@ -267,7 +376,6 @@ export const StudentPortal: React.FC = () => {
     return () => { window.removeEventListener('lcns_storage_update', loadResults); window.removeEventListener('storage', loadResults); };
   }, []);
   const [materials, setMaterials] = useState<any[]>([]);
-  // ===== UNIVERSAL PICTURE - profile_pics bucket, backend users.profile_pic =====
   const [profilePic, setProfilePic] = useState<string>(() => localStorage.getItem(`lcns_pic_${(safeCurrentUser?.email || '').toLowerCase()}`) || localStorage.getItem('lcns_student_pic') || safeCurrentUser?.profile_pic || safeCurrentUser?.photo || (student as any)?.photoUrl || '');
   const [uploadingPic, setUploadingPic] = useState(false);
   const picInputRef = useRef<HTMLInputElement>(null);
@@ -286,7 +394,6 @@ export const StudentPortal: React.FC = () => {
       setMaterials(filtered.map((m: any) => ({ ...m, lecturer_pic: getLecturerPic(m.lecturer_email) })));
     } catch {}
   };
-  // ===== FIXED: UPLOAD TO profile_pics + SAVE TO BACKEND users TABLE (lowercase email, no base64, shows real error) =====
   const handleProfilePicChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]; if (!file) return;
     if (!file.type.startsWith('image/')) { alert('Choose an image'); return; }
@@ -425,6 +532,7 @@ export const StudentPortal: React.FC = () => {
           <button onClick={() => setActiveTab('idcard')} className={`px-4 py-2 rounded-xl ${activeTab === 'idcard' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-900/80 text-emerald-100'}`}>ID Card - {currentSessionPortal}</button>
           <button onClick={() => setActiveTab('cbt')} className={`px-4 py-2 rounded-xl ${activeTab === 'cbt' ? 'bg-yellow-400 text-[#0f2e1f]' : 'bg-red-900/80 text-yellow-100'}`}>CBT - {currentSessionPortal}</button>
           <button onClick={() => { setActiveTab('materials'); loadMaterials(); }} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'materials' ? 'bg-purple-600 text-white ring-2 ring-white' : 'bg-purple-900/80 text-purple-100'}`}><span>📄 Materials ({materials.length}) - {currentSessionPortal}</span></button>
+          <button onClick={() => setActiveTab('assignments')} className={`px-4 py-2 rounded-xl ${activeTab === 'assignments' ? 'bg-orange-400 text-black ring-2 ring-white' : 'bg-orange-900/80 text-orange-100'}`}>📝 Assignments</button>
         </div>
       </div>
       {myCarryovers.length > 0 && (
@@ -482,7 +590,8 @@ export const StudentPortal: React.FC = () => {
           </div>
         </div>
       )}
-      {activeTab === 'cbt' && <ApplicantDashboardCBT applicant={{ matricNo: currentStudentMatric, fullName: displayName }} />}
+      {activeTab === 'cbt' && <ApplicantDashboardCBT applicant={{ matricNo: currentStudentMatric, matric_no: currentStudentMatric, fullName: displayName, name: displayName, email: student.email || safeCurrentUser?.email }} />}
+      {activeTab === 'assignments' && <StudentAssignments studentEmail={student.email || safeCurrentUser?.email} matricNo={displayMatric} studentName={displayName} />}
       {activeTab === 'materials' && (
         <div className="bg-white rounded-3xl border-2 border-purple-300 p-5 space-y-3">
           <div className="flex justify-between items-center">
