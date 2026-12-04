@@ -34,6 +34,10 @@ const RegistrarDashboard = () => {
   const getSemester = (c: any) => c.semester || c.sem || 'First';
   const getCourseId = (c: any) => c.id || getCode(c);
 
+  // ===== NEW: NURSING CORE vs GENERAL - PASS MARK 50 vs 40 =====
+  const isCoreCourse = (c: any) => c.is_core === true || c.course_type === 'CORE' || c.isCore === true || c.courseType === 'CORE';
+  const getPassMark = (c: any) => isCoreCourse(c) ? 50 : 40;
+
   const getAssignedName = (c: any) => {
     const a = assignments.find((x: any) => x.course_id === c.id || x.course_code === getCode(c) || x.course === getCode(c));
     if (a) return a.lecturer_name || a.lecturer || a.lecturer_email || '';
@@ -53,7 +57,6 @@ const RegistrarDashboard = () => {
         setCourses(supCourses);
         localStorage.setItem('lcns_courses', JSON.stringify(supCourses));
       } else {
-        // Fallback: direct supabase
         const { data } = await supabase.from('courses').select('*').order('course_code');
         if (data && data.length > 0) {
           setCourses(data);
@@ -62,7 +65,6 @@ const RegistrarDashboard = () => {
       }
     } catch (e) { console.log('courses fallback to localStorage', e); }
     try {
-      // FIX: Load lecturers DIRECTLY from Supabase users, not just localStorage
       const { data: supUsers } = await supabase.from('users').select('*').in('role', ['LECTURER', 'HOD']);
       if (supUsers && supUsers.length > 0) {
         setLecturers(supUsers);
@@ -79,7 +81,6 @@ const RegistrarDashboard = () => {
     try {
       const supAssignments = await ApiService.getAllAssignments();
       if (supAssignments) setAssignments(supAssignments || []);
-      // Also try direct table if ApiService returns empty
       if (!supAssignments || supAssignments.length === 0) {
         const { data: directAssign } = await supabase.from('course_assignments').select('*');
         if (directAssign) setAssignments(directAssign);
@@ -153,7 +154,22 @@ const RegistrarDashboard = () => {
     window.dispatchEvent(new Event('lcns_storage_update'));
   };
 
-  // ===== FIXED ASSIGN - Checks Supabase error, lowercases email, uses course_code =====
+  // ===== NEW: SET COURSE TYPE - CORE (50) OR GENERAL (40) =====
+  const handleSetCourseType = async (course: any, type: string) => {
+    const code = getCode(course);
+    const isCore = type === 'CORE';
+    const { error } = await supabase.from('courses').update({ is_core: isCore, course_type: type }).eq('course_code', code);
+    if (error) {
+      alert("❌ Failed: " + error.message + "\n\nRun in Supabase SQL:\nALTER TABLE courses ADD COLUMN IF NOT EXISTS is_core BOOLEAN DEFAULT false;\nALTER TABLE courses ADD COLUMN IF NOT EXISTS course_type TEXT DEFAULT 'GENERAL';");
+      return;
+    }
+    if (course.id) await supabase.from('courses').update({ is_core: isCore, course_type: type }).eq('id', course.id);
+    const updated = courses.map((cc: any) => getCode(cc) === code ? { ...cc, is_core: isCore, course_type: type, isCore: isCore } : cc);
+    setCourses(updated);
+    localStorage.setItem('lcns_courses', JSON.stringify(updated));
+    window.dispatchEvent(new Event('lcns_storage_update'));
+  };
+
   const handleAssignCourse = async () => {
     if (!assignCourse || !assignLecturer) { alert('Select Course and Lecturer'); return; }
     const courseObj = courses.find((c: any) => getCode(c) === assignCourse || c.id === assignCourse);
@@ -164,39 +180,28 @@ const RegistrarDashboard = () => {
     const lecturerName = lecturerObj?.full_name || lecturerObj?.fullName || lecturerObj?.name || assignLecturer;
     const lecturerEmail = (lecturerObj?.email || assignLecturer).toLowerCase().trim();
     const lecturerId = lecturerObj?.id || lecturerEmail;
-
     setAssigning(true);
     try {
-      // 1. UPDATE courses table - MUST succeed
       const { error: courseError } = await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('course_code', assignCourse);
       if (courseError) {
         alert("❌ FAILED to save to Supabase: " + courseError.message + "\n\nGo to Supabase > SQL and run: alter table courses disable row level security;");
         setAssigning(false);
         return;
       }
-      // Also update by id if different
       if (courseObj?.id) {
         await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('id', courseObj.id);
       }
-
-      // 2. Upsert assignments - delete old then insert (avoids onConflict error)
       await supabase.from('course_assignments').delete().eq('course_code', assignCourse);
       const { error: assignError } = await supabase.from('course_assignments').insert({ course_id: courseObj?.id || assignCourse, course_code: assignCourse, lecturer_email: lecturerEmail, lecturer_name: lecturerName, lecturer_id: lecturerId, level, semester, session: currentSession });
       if (assignError) console.log('assignments insert warning (courses table already saved):', assignError);
-
-      // 3. Try ApiService too, but don't let it break us
       try { if (courseObj?.id) await ApiService.assignLecturer(courseObj.id, lecturerId, lecturerName); } catch {}
-
-      // 4. Update local UI
       const updatedCourses = courses.map((c: any) => getCode(c) === assignCourse ? { ...c, lecturer: lecturerName, lecturer_email: lecturerEmail, assigned_lecturer: lecturerName, lecturer_name: lecturerName } : c);
       localStorage.setItem('lcns_courses', JSON.stringify(updatedCourses));
       setCourses(updatedCourses);
-
       const mapping = JSON.parse(localStorage.getItem('lcns_lecturer_courses') || '[]');
       const filtered = mapping.filter((m: any) => (m.course_code || m.course) !== assignCourse);
       filtered.push({ course_code: assignCourse, course: assignCourse, title, level, semester, lecturer_email: lecturerEmail, lecturer: lecturerName, lecturer_name: lecturerName, lecturer_id: lecturerId, assignedBy: 'Registrar', date: new Date().toISOString() });
       localStorage.setItem('lcns_lecturer_courses', JSON.stringify(filtered));
-
       await loadFromSupabase();
       alert(`✅ Assigned ${assignCourse} - ${title} to ${lecturerName} (${lecturerEmail}) - He will now see it`);
       setAssignCourse('');
@@ -216,15 +221,12 @@ const RegistrarDashboard = () => {
     const lecturerId = lecturerObj?.id || lecturerEmail;
     const code = getCode(course);
     const title = getTitle(course);
-
     const { error } = await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('course_code', code);
     if (error) { alert("❌ Failed: " + error.message); return; }
     if (course.id) await supabase.from('courses').update({ lecturer_email: lecturerEmail, lecturer_name: lecturerName }).eq('id', course.id);
-
     await supabase.from('course_assignments').delete().eq('course_code', code);
     await supabase.from('course_assignments').insert({ course_id: course.id || code, course_code: code, lecturer_email: lecturerEmail, lecturer_name: lecturerName, lecturer_id: lecturerId, level: getLevel(course), semester: getSemester(course), session: currentSession });
     try { if (course.id) await ApiService.assignLecturer(course.id, lecturerId, lecturerName); } catch {}
-
     const updated = courses.map((cc: any) => getCode(cc) === code ? { ...cc, lecturer: lecturerName, lecturer_email: lecturerEmail, assigned_lecturer: lecturerName, lecturer_name: lecturerName } : cc);
     localStorage.setItem('lcns_courses', JSON.stringify(updated));
     setCourses(updated);
@@ -331,7 +333,7 @@ const RegistrarDashboard = () => {
           <div className="space-y-4">
             <div className="bg-purple-50 border-2 border-purple-400 p-3 rounded-xl">
               <h2 className="font-black text-purple-900 text-lg">All Courses by Level + Semester — Admin → Registrar → Lecturer</h2>
-              <p className="text-xs">Total: {courses.length} courses | Lecturers: {lecturers.length} | Filter then Assign</p>
+              <p className="text-xs">Total: {courses.length} courses | Lecturers: {lecturers.length} | Filter then Assign | 🔴 Core = Pass 50 | 🟢 General = Pass 40 | Core: {courses.filter((c:any)=>isCoreCourse(c)).length} | General: {courses.filter((c:any)=>!isCoreCourse(c)).length}</p>
               <div className="flex flex-wrap gap-2 mt-2">
                 <span className="px-2 py-1 bg-white border rounded-full text-[10px]">ND1: {countByLevel('ND1')}</span>
                 <span className="px-2 py-1 bg-white border rounded-full text-[10px]">ND2: {countByLevel('ND2')}</span>
@@ -362,14 +364,14 @@ const RegistrarDashboard = () => {
             </div>
 
             <div className="grid md:grid-cols-3 gap-3 bg-purple-50 p-4 rounded-xl border-2 border-purple-300">
-              <div><label className="text-xs font-bold">Select Course (from Admin)</label><select value={assignCourse} onChange={e => setAssignCourse(e.target.value)} className="w-full p-2 border rounded"><option value="">-- Choose Course --</option>{courses.map((c: any) => (<option key={getCourseId(c)} value={getCode(c)}>{getCode(c)} - {getTitle(c)} - {getUnit(c)} Units</option>))}</select></div>
+              <div><label className="text-xs font-bold">Select Course (from Admin)</label><select value={assignCourse} onChange={e => setAssignCourse(e.target.value)} className="w-full p-2 border rounded"><option value="">-- Choose Course --</option>{courses.map((c: any) => (<option key={getCourseId(c)} value={getCode(c)}>{getCode(c)} - {getTitle(c)} - {getUnit(c)} Units - {isCoreCourse(c) ? 'CORE 50' : 'GEN 40'}</option>))}</select></div>
               <div><label className="text-xs font-bold">Select Lecturer (from Admin)</label><select value={assignLecturer} onChange={e => setAssignLecturer(e.target.value)} className="w-full p-2 border rounded"><option value="">-- Choose Lecturer --</option>{lecturers.map((l: any) => (<option key={l.id || l.email} value={l.email}>{l.full_name || l.fullName} - {l.email}</option>))}</select></div>
               <div className="flex items-end"><button onClick={handleAssignCourse} disabled={assigning} className="w-full bg-purple-700 text-white p-3 rounded-xl font-black disabled:opacity-50">{assigning ? 'Assigning...' : 'Assign Course → Lecturer Sees'}</button></div>
             </div>
 
             <div className="border-2 rounded-xl overflow-x-auto">
               <table className="w-full text-xs">
-                <thead className="bg-slate-900 text-white"><tr><th className="p-3 text-left">Code</th><th className="p-3 text-left">Title</th><th className="p-2 text-center">Unit</th><th className="p-2 text-center">Level</th><th className="p-2 text-center">Semester</th><th className="p-3 text-left min-w-[220px]">Lecturer - Assign</th><th className="p-2 text-center">Status</th><th className="p-2 text-center">Remove</th></tr></thead>
+                <thead className="bg-slate-900 text-white"><tr><th className="p-3 text-left">Code</th><th className="p-3 text-left">Title</th><th className="p-2 text-center">Unit</th><th className="p-2 text-center min-w-[170px]">Course Type / Pass Mark</th><th className="p-2 text-center">Level</th><th className="p-2 text-center">Semester</th><th className="p-3 text-left min-w-[220px]">Lecturer - Assign</th><th className="p-2 text-center">Status</th><th className="p-2 text-center">Remove</th></tr></thead>
                 <tbody>
                   {filteredCoursesByLevelSem.map((c: any, idx: number) => {
                     const code = getCode(c);
@@ -386,6 +388,13 @@ const RegistrarDashboard = () => {
                         <td className="p-3 font-black">{code}</td>
                         <td className="p-3 font-medium">{title}</td>
                         <td className="p-2 text-center font-black">{unit}</td>
+                        <td className="p-2 text-center">
+                          <select value={isCoreCourse(c) ? 'CORE' : 'GENERAL'} onChange={e => handleSetCourseType(c, e.target.value)} className={`w-full p-2 border-2 rounded-lg text-xs font-black ${isCoreCourse(c) ? 'bg-red-100 border-red-400 text-red-800' : 'bg-green-100 border-green-400 text-green-800'}`}>
+                            <option value="GENERAL">General - Pass 40</option>
+                            <option value="CORE">Nursing Core - Pass 50</option>
+                          </select>
+                          <div className="text-[10px] font-bold mt-1">Pass = {getPassMark(c)}</div>
+                        </td>
                         <td className="p-2 text-center"><span className="px-2 py-1 bg-yellow-200 rounded-full text-[10px] font-black">{level}</span></td>
                         <td className="p-2 text-center"><span className={`px-2 py-1 rounded-full text-[10px] font-black ${sem.toLowerCase().includes('first') ? 'bg-blue-100 text-blue-800' : 'bg-green-100 text-green-800'}`}>{sem}</span></td>
                         <td className="p-2">
@@ -400,7 +409,7 @@ const RegistrarDashboard = () => {
                       </tr>
                     );
                   })}
-                  {filteredCoursesByLevelSem.length === 0 && (<tr><td colSpan={8} className="p-8 text-center font-bold text-gray-400">No courses for {filterLevel} - {filterSemester}</td></tr>)}
+                  {filteredCoursesByLevelSem.length === 0 && (<tr><td colSpan={9} className="p-8 text-center font-bold text-gray-400">No courses for {filterLevel} - {filterSemester}</td></tr>)}
                 </tbody>
               </table>
             </div>
