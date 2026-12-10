@@ -1,10 +1,16 @@
-// ===== HOD VIEW ONLY — HOD DOES NOT APPROVE — LOCAL, NO IMPORT NEEDED =====
-const CourseRegistrationApproval = ({ currentUser }: any) => {
+import React, { useState, useEffect } from 'react';
+import { supabase } from '@/lib/supabase';
+
+const SCHOOL_LOGO = 'https://liqwfikatnkndbdbdarx.supabase.co/storage/v1/object/public/uploads/school_logo_NEW_2024.jpg.jpg';
+
+// HOD — VIEW ONLY — HOD DOES NOT APPROVE
+// ONLY Exam Officer approves course registration. HOD only views.
+export const CourseRegistrationApproval = ({ currentUser }: any) => {
   const [allRegs, setAllRegs] = useState<any[]>([]);
   const [filter, setFilter] = useState('APPROVED');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
-  const SCHOOL_LOGO = 'https://liqwfikatnkndbdbdarx.supabase.co/storage/v1/object/public/uploads/school_logo_NEW_2024.jpg.jpg';
+
   const loadRegs = async () => {
     setLoading(true);
     try {
@@ -15,15 +21,19 @@ const CourseRegistrationApproval = ({ currentUser }: any) => {
     setLoading(false);
   };
   useEffect(() => { loadRegs(); }, []);
+
   const getName = (r: any) => r.student_name || r.full_name || r.name || '';
   const normSem = (s: any) => { const v = String(s || '').toLowerCase(); if (v.includes('second') || v.includes('2nd') || v === '2') return 'Second'; return 'First'; };
+
   const shown = allRegs.filter((r: any) => filter === 'ALL' || (r.status || 'PENDING') === filter).filter((r: any) => {
     if (!search) return true;
     const q = search.toLowerCase();
     return (r.matric_no || '').toLowerCase().includes(q) || getName(r).toLowerCase().includes(q) || (r.course_code || '').toLowerCase().includes(q);
   });
+
   const grouped: any = {};
   shown.forEach((r: any) => { const k = `${r.matric_no}|${r.session}|${normSem(r.semester)}`; if (!grouped[k]) grouped[k] = []; grouped[k].push(r); });
+
   return (
     <div className="bg-white rounded-3xl border-2 border-blue-400 p-6 space-y-4">
       <div className="flex items-center gap-3 bg-blue-50 border-2 border-blue-300 p-4 rounded-xl">
@@ -55,3 +65,5 @@ const CourseRegistrationApproval = ({ currentUser }: any) => {
     </div>
   );
 };
+
+export default CourseRegistrationApproval;
