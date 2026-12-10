@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../lib/supabase';
 import { User, BookOpen, Award, FileText } from 'lucide-react';
 
-const COLLEGE_CONFIG = { CURRENT_SESSION: '2026/2027', COLLEGE_NAME: 'College of Nursing Sciences, Gboko' } as any;
+const COLLEGE_CONFIG = { CURRENT_SESSION: '2026/2027', COLLEGE_NAME: 'LABE College of Nursing Sciences, Gboko' } as any;
 const StorageService = {
   getCurrentUser: () => { try { for (const k of ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user']) { const v = localStorage.getItem(k); if (v) return JSON.parse(v); } return null; } catch { return null; } },
   getStudents: () => { try { return JSON.parse(localStorage.getItem('lcns_students') || '[]'); } catch { return []; } },
@@ -255,7 +255,7 @@ const StudentCourseRegistration = ({ matricNo, studentName, studentEmail, level,
     w.document.write(`<html><head><title>Approved Course Form - ${matricNo}</title></head><body style="font-family:Arial;padding:30px">
       <div style="text-align:center;border-bottom:4px double #000;padding-bottom:10px">
         ${logoHtml}
-        <h1 style="margin:5px 0;font-size:23px">COLLEGE OF NURSING SCIENCES</h1>
+        <h1 style="margin:5px 0;font-size:23px">LABE COLLEGE OF NURSING SCIENCES</h1>
         <h2 style="margin:0;font-size:16px">CATHOLIC DIOCESE OF GBOKO, BENUE STATE</h2>
         <p style="margin:5px 0;font-size:12px">P.M.B. 1955, Gboko, Benue State | Email: info@lcns.edu.ng | APPROVED COURSE REGISTRATION FORM</p>
       </div>
@@ -568,7 +568,7 @@ export const StudentPortal: React.FC = () => {
         <div className="bg-white rounded-3xl border-2 p-5">
           <div className="flex items-center gap-3">
             {profilePic ? <img src={profilePic} className="w-16 h-16 rounded-full object-cover border-2 border-blue-900" alt="" /> : <div className="w-16 h-16 rounded-full bg-blue-900 text-white flex items-center justify-center font-black text-xl">{displayName.charAt(0)}</div>}
-            <div><h3 className="font-black">OFFICIAL ACADEMIC TRANSCRIPT</h3><p className="text-xs text-gray-500">College of Nursing Sciences, Catholic Diocese of Gboko, Benue State</p></div>
+            <div><h3 className="font-black">OFFICIAL ACADEMIC TRANSCRIPT</h3><p className="text-xs text-gray-500">LABE College of Nursing Sciences, Catholic Diocese of Gboko, Benue State</p></div>
           </div>
           <div className="mt-4 grid grid-cols-2 gap-2 text-[12px] border-2 border-black p-3 bg-gray-50"><div><b>Full Name:</b> <span className="uppercase font-bold">{displayName}</span></div><div><b>Matric No:</b> <b>{displayMatric}</b></div><div><b>Level:</b> {studentRealLevel.level}</div><div><b>CGPA:</b> <b className="text-blue-700 text-[14px]">{myCGPAData.cgpa.toFixed(2)}</b></div></div>
           <div className="mt-4"><button onClick={() => window.print()} className="bg-blue-900 text-white px-8 py-3 rounded font-bold">PRINT OFFICIAL TRANSCRIPT</button></div>
@@ -588,7 +588,7 @@ export const StudentPortal: React.FC = () => {
             {profilePic ? <img src={profilePic} className="w-24 h-24 rounded-full object-cover mx-auto border-4 border-emerald-900" alt="" /> : <div className="w-24 h-24 rounded-full bg-emerald-800 mx-auto flex items-center justify-center text-white text-2xl font-black">{displayName.charAt(0)}</div>}
             <p className="font-black mt-2 uppercase">{displayName}</p>
             <p className="text-xs">{displayMatric} • {studentRealLevel.level} • {student.program}</p>
-            <p className="text-[10px] mt-1 bg-emerald-900 text-white inline-block px-2 py-1 rounded">COLLEGE OF NURSING SCIENCES, GBOKO</p>
+            <p className="text-[10px] mt-1 bg-emerald-900 text-white inline-block px-2 py-1 rounded">LABE COLLEGE OF NURSING SCIENCES, GBOKO</p>
             <div className="mt-3 flex justify-center gap-2"><button onClick={() => picInputRef.current?.click()} className="px-3 py-1.5 bg-amber-400 text-black rounded-lg text-[11px] font-black">{profilePic ? 'Change ID Picture' : 'Upload ID Picture'}</button><button onClick={() => window.print()} className="px-3 py-1.5 bg-emerald-900 text-white rounded-lg text-[11px] font-black">Print ID</button></div>
           </div>
         </div>
