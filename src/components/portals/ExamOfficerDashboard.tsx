@@ -76,7 +76,6 @@ export const ExamOfficerDashboard: React.FC = () => {
       const { data, error } = await supabase.from('course_registrations').select('*').order('created_at', { ascending: false });
       if (error) { console.log('loadAllRegs backend failed:', error.message); }
       if (data && data.length > 0) { setAllRegs(data); setRegLoading(false); return; }
-      // Backend empty -> show local only as fallback, but mark it
       if (data && data.length === 0) { const local = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]'); setAllRegs(local); setRegLoading(false); return; }
     } catch (e) { console.log(e); }
     setAllRegs(JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]'));
@@ -87,7 +86,6 @@ export const ExamOfficerDashboard: React.FC = () => {
     if (statusVal==='REJECTED' && !confirm('Reject this registration?')) return;
     try {
       for (const r of list) {
-        // Skip local-only REG- ids - they are not in Supabase (uuid). They must re-register / sync first.
         if (r.id && String(r.id).startsWith('REG-')) { alert('This registration is still only on student phone (local REG- id). Ask student to click SYNC MY OLD REGISTRATION TO EXAMS OFFICER, then approve again.'); return; }
         const { error } = await supabase.from('course_registrations').update({ status: statusVal, approved_by: displayName, approved_by_role: displayRole, approved_at: new Date().toISOString() }).eq('id', r.id);
         if (error) { alert('BACKEND APPROVE FAILED: ' + error.message + ' - NOT saved. Check Supabase RLS / table.'); return; }
@@ -111,7 +109,6 @@ export const ExamOfficerDashboard: React.FC = () => {
   const getUnit = (c:any) => c.credit_unit ?? c.unit ?? c.units ?? 3;
   const getLecturer = (c:any) => c.lecturer_name || c.lecturerName || c.lecturer || c.assigned_lecturer || 'Not Assigned Yet';
 
-  // ===== NEW: CORE (50) vs GENERAL (40) =====
   const isCoreCourse = (c:any) => c?.is_core === true || c?.course_type === 'CORE' || c?.isCore === true || c?.courseType === 'CORE';
   const getCourseForResult = (r:any) => {
     const codeToFind = (r.courseCode || r.course_code || r.code || '').toString().toUpperCase().trim();
@@ -154,7 +151,6 @@ export const ExamOfficerDashboard: React.FC = () => {
     window.dispatchEvent(new Event('lcns_storage_update'));
   };
 
-  // ===== GPA - USES CORE RULE, NOT OLD getGradePoint =====
   const gpaByMatric = useMemo(() => {
     const map: Record<string, any> = {}; const grouped: Record<string, any[]> = {};
     examSubmissions.forEach((r:any) => { const matric = r.matricNo || r.matric_no || 'UNKNOWN'; if (!grouped[matric]) grouped[matric] = []; grouped[matric].push(r); });
@@ -243,7 +239,97 @@ export const ExamOfficerDashboard: React.FC = () => {
       try { const supCourses = await ApiService.getAllCourses(); const supAssignments = await ApiService.getAllAssignments(); const map: any = {}; (supAssignments || []).forEach((a:any)=>{ map[a.course_id] = a.lecturer_name; }); if (supCourses && supCourses.length > 0) { const withLecturer = supCourses.map((c:any)=> ({ ...c, course_title: c.course_title || c.title, title: c.course_title || c.title, course_code: c.course_code || c.code, code: c.course_code || c.code, credit_unit: c.credit_unit ?? c.unit ?? 3, units: c.credit_unit ?? c.unit ?? 3, lecturer_name: map[c.id] || c.lecturer_name || 'Not Assigned Yet', lecturerName: map[c.id] || c.lecturer_name || 'Not Assigned Yet' })); setCourses(withLecturer as any); localStorage.setItem('lcns_courses', JSON.stringify(withLecturer)); } } catch(e){ console.log('Exam Officer courses fallback', e); }
     } catch {}
   };
-  useEffect(() => { loadVetData(); loadFromLecturer(); loadCarryoverHistory(); }, []);  return (
+  useEffect(() => { loadVetData(); loadFromLecturer(); loadCarryoverHistory(); }, []);
+
+  // ===== FIX: missing filters + handlers that caused "filteredUsers is not defined" =====
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.toLowerCase().trim();
+    if (!q) return users;
+    return users.filter((u: any) => {
+      const matric = (u.matricNumber || u.matric_no || "").toLowerCase();
+      const name = (u.fullName || u.full_name || "").toLowerCase();
+      const phone = (u.phone || "").toLowerCase();
+      const sex = (u.sex || "").toLowerCase();
+      return matric.includes(q) || name.includes(q) || phone.includes(q) || sex.includes(q);
+    });
+  }, [users, userSearch]);
+
+  const filteredStudents = useMemo(() => {
+    const q = searchBiodata.toLowerCase().trim();
+    return students.filter((s: any) => {
+      if (levelFilter !== 'ALL' && (s as any).level !== levelFilter) return false;
+      if (!q) return true;
+      return ((s as any).matricNo || "").toLowerCase().includes(q) ||
+             ((s as any).fullName || "").toLowerCase().includes(q);
+    });
+  }, [students, searchBiodata, levelFilter]);
+
+  const filteredVet = useMemo(() => {
+    const q = searchVet.toLowerCase().trim();
+    if (!q) return examSubmissions;
+    return examSubmissions.filter((r: any) => {
+      return (r.matricNo || r.matric_no || "").toLowerCase().includes(q) ||
+             (r.fullName || r.full_name || "").toLowerCase().includes(q) ||
+             (r.courseCode || r.course_code || "").toLowerCase().includes(q);
+    });
+  }, [examSubmissions, searchVet]);
+
+  const filteredIndividual = useMemo(() => {
+    const q = searchIndividual.toLowerCase().trim();
+    if (!q) return students;
+    return students.filter((s: any) =>
+      ((s as any).matricNo || "").toLowerCase().includes(q) ||
+      ((s as any).fullName || "").toLowerCase().includes(q)
+    );
+  }, [students, searchIndividual]);
+
+  const currentGPA = selectedMatricForGPA === 'ALL' ? null : gpaByMatric[selectedMatricForGPA];
+
+  const handleCreateCourse = async (e: any) => {
+    e.preventDefault();
+    const newCourse: any = {
+      id: `C-${Date.now()}`, course_code: code.toUpperCase(), code: code.toUpperCase(),
+      course_title: title, title, credit_unit: units, units,
+      level, semester, lecturer_name: lecturerName, lecturerName,
+      is_core: isCoreNewCourse, course_type: isCoreNewCourse ? 'CORE' : 'GENERAL',
+    };
+    try { await supabase.from('courses').insert(newCourse); } catch {}
+    const updated = [...courses, newCourse];
+    setCourses(updated as any);
+    localStorage.setItem('lcns_courses', JSON.stringify(updated));
+    setShowAddCourse(false); setCode(''); setTitle('');
+    window.dispatchEvent(new Event('lcns_storage_update'));
+    alert('✅ Course allocated: ' + code);
+  };
+
+  const downloadMasterPDF = () => { window.print(); };
+  const downloadMasterExcel = () => {
+    const rows = filteredVet.map((r: any) => [r.matricNo || r.matric_no, r.fullName || r.full_name, r.courseCode || r.course_code, r.total_score ?? r.score]);
+    const csv = "Matric,Name,Course,Total\n" + rows.map((r: any) => r.join(",")).join("\n");
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'exam-officer-vet.csv'; a.click();
+  };
+  const handleForwardToRegistrar = () => {
+    localStorage.setItem('lcns_exam_vet_status', 'FORWARDED_TO_HOD');
+    setVetStatus('FORWARDED_TO_HOD');
+    alert('✅ Forwarded to HOD');
+  };
+  const handleReturnToExamOfficer = () => {
+    localStorage.setItem('lcns_exam_vet_status', 'RETURNED_TO_LECTURER');
+    setVetStatus('RETURNED_TO_LECTURER');
+    alert('↩️ Returned to Lecturer');
+  };
+  const handleManualCorrection = async (idVal: string) => {
+    try {
+      const { error } = await supabase.from('student_results_workflow').update({ total_score: editScore }).eq('id', idVal);
+      if (error) throw error;
+      setExamSubmissions((prev: any[]) => prev.map((r: any) => (r.id === idVal ? { ...r, total_score: editScore, score: editScore } : r)));
+      setEditingId(null);
+      alert('✅ Score corrected to ' + editScore);
+    } catch (e: any) { alert('Correction failed: ' + e.message); }
+  };
+
+  return (
     <div className="space-y-8">
       <div className="bg-gradient-to-r from-emerald-950 via-emerald-900 to-slate-900 text-white rounded-3xl p-6 sm:p-8 shadow-xl border border-emerald-800">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
