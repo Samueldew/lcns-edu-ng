@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../lib/supabase';
 import { User, BookOpen, Award, FileText } from 'lucide-react';
 
-// ===== FIX: Your supabase.ts does not export these, so we define them here =====
 const COLLEGE_CONFIG = { CURRENT_SESSION: '2026/2027', COLLEGE_NAME: 'College of Nursing Sciences, Gboko' } as any;
 const StorageService = {
   getCurrentUser: () => { try { for (const k of ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user']) { const v = localStorage.getItem(k); if (v) return JSON.parse(v); } return null; } catch { return null; } },
@@ -67,7 +66,6 @@ const useSenateRatification = (session: string, semester: string) => {
   return senateData;
 };
 
-// ===== CBT - STUDENT TAKES EXAM + SUBMITS TO BACKEND SO LECTURER SEES SCORE =====
 const ApplicantDashboardCBT = ({ applicant }: { applicant: any }) => {
   const [showExam, setShowExam] = useState(false);
   const [selectedExam, setSelectedExam] = useState<any>(null);
@@ -77,35 +75,30 @@ const ApplicantDashboardCBT = ({ applicant }: { applicant: any }) => {
   const [timeLeft, setTimeLeft] = useState(2400);
   const [attempts, setAttempts] = useState<any[]>(() => { try { return JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]'); } catch { return []; } });
   const [submitting, setSubmitting] = useState(false);
-
   useEffect(() => {
     const loadAll = async () => {
       try {
         const e1 = JSON.parse(localStorage.getItem('lcns_cbt_exams') || '[]'); const e2 = JSON.parse(localStorage.getItem('lcns_applicant_exams') || '[]'); setCbtExams([...e1, ...e2]);
         const q1 = JSON.parse(localStorage.getItem('lcns_cbt_questions') || '[]'); const q2 = JSON.parse(localStorage.getItem('lcns_entrance_questions') || '[]'); setQuestions([...q1, ...q2]);
         setAttempts(JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]'));
-        // also try backend attempts for this student
         try { const { data } = await supabase.from('cbt_attempts').select('*').eq('student_email', (applicant.email || '').toLowerCase()); if (data && data.length > 0) setAttempts(data); } catch {}
       } catch {}
     };
     loadAll(); window.addEventListener('lcns_storage_update', loadAll);
     return () => window.removeEventListener('lcns_storage_update', loadAll);
   }, []);
-
   useEffect(() => {
     if (!showExam) return;
     setTimeLeft((selectedExam?.duration_minutes || 40) * 60);
     const iv = setInterval(() => setTimeLeft(t => { if (t <= 1) { clearInterval(iv); return 0; } return t - 1; }), 1000);
     return () => clearInterval(iv);
   }, [showExam, selectedExam]);
-
   const submitCbt = async () => {
     if (!selectedExam) return;
     if (!confirm('Submit CBT now? You cannot change answers after.')) return;
     setSubmitting(true);
     try {
       const examQs = questions.filter((q: any) => q.exam_id === selectedExam.id);
-      // If lecturer saved questions inside exam object (not in separate table), use those
       const qs = examQs.length > 0 ? examQs : (selectedExam.questions || []);
       let score = 0; let total = 0;
       qs.forEach((q: any) => { const m = q.marks || 10; total += m; if (answers[q.id] === q.correct_option) score += m; });
@@ -113,22 +106,21 @@ const ApplicantDashboardCBT = ({ applicant }: { applicant: any }) => {
       const cleanEmail = (applicant.email || '').toLowerCase();
       const row = { id: `ATT-${Date.now()}`, exam_id: selectedExam.id, exam_title: selectedExam.title, course_code: selectedExam.course_code, student_email: cleanEmail, student_name: applicant.fullName || applicant.name || '', matric_no: applicant.matricNo || applicant.matric_no || '', score, total_marks: total, answers, submitted_at: new Date().toISOString() };
       const { error } = await supabase.from('cbt_attempts').insert(row);
-      if (error) alert('CBT backend save failed: ' + error.message + ' - still saved locally, tell lecturer to run SQL for cbt_attempts table');
+      if (error) alert('CBT backend save failed: ' + error.message);
       const all = JSON.parse(localStorage.getItem('lcns_cbt_attempts') || '[]'); localStorage.setItem('lcns_cbt_attempts', JSON.stringify([row, ...all]));
       setAttempts([row, ...attempts]);
-      alert(`✅ CBT Submitted! Score: ${score}/${total} - Lecturer can now see it in CBT Results.`);
+      alert(`CBT Submitted! Score: ${score}/${total}`);
       window.dispatchEvent(new Event('lcns_storage_update')); setShowExam(false); setSelectedExam(null); setAnswers({});
     } catch (e: any) { alert('Submit failed: ' + e.message); }
     setSubmitting(false);
   };
-
   if (showExam && selectedExam) {
     const qs = questions.filter((q: any) => q.exam_id === selectedExam.id);
     const showQs = qs.length > 0 ? qs : (selectedExam.questions || []);
     const mins = Math.floor(timeLeft / 60); const secs = timeLeft % 60;
     return (
       <div className="bg-white rounded-3xl border-2 p-5 space-y-4">
-        <div className="flex justify-between items-center"><div><h3 className="font-black">{selectedExam.title} - {selectedExam.course_code}</h3><p className="text-xs text-gray-500">Answer all questions, then Submit. Lecturer will see your score immediately.</p></div><span className="bg-red-600 text-white px-3 py-1 rounded-full font-black text-sm">⏰ {mins}:{String(secs).padStart(2, '0')}</span></div>
+        <div className="flex justify-between items-center"><div><h3 className="font-black">{selectedExam.title} - {selectedExam.course_code}</h3><p className="text-xs text-gray-500">Answer all questions, then Submit.</p></div><span className="bg-red-600 text-white px-3 py-1 rounded-full font-black text-sm">⏰ {mins}:{String(secs).padStart(2, '0')}</span></div>
         {showQs.map((q: any, idx: number) => (
           <div key={q.id || idx} className="border-2 rounded-2xl p-4 bg-slate-50">
             <p className="font-black text-sm">Q{idx + 1}. {q.question_text}</p>
@@ -140,29 +132,27 @@ const ApplicantDashboardCBT = ({ applicant }: { applicant: any }) => {
             </div>
           </div>
         ))}
-        {showQs.length === 0 && <p className="text-center text-gray-500 py-6">No questions in this exam yet. Lecturer is still adding questions.</p>}
-        <div className="flex gap-2"><button onClick={() => { setShowExam(false); setSelectedExam(null); }} className="flex-1 bg-slate-200 py-3 rounded-xl font-black">Cancel</button><button onClick={submitCbt} disabled={submitting} className="flex-1 bg-emerald-700 text-white py-3 rounded-xl font-black disabled:opacity-50">{submitting ? 'Submitting...' : '✅ SUBMIT CBT NOW'}</button></div>
+        {showQs.length === 0 && <p className="text-center text-gray-500 py-6">No questions in this exam yet.</p>}
+        <div className="flex gap-2"><button onClick={() => { setShowExam(false); setSelectedExam(null); }} className="flex-1 bg-slate-200 py-3 rounded-xl font-black">Cancel</button><button onClick={submitCbt} disabled={submitting} className="flex-1 bg-emerald-700 text-white py-3 rounded-xl font-black disabled:opacity-50">{submitting ? 'Submitting...' : 'SUBMIT CBT NOW'}</button></div>
       </div>
     );
   }
-
   return (
     <div className="bg-white rounded-3xl border-2 p-5">
-      <h3 className="font-black">🎓 CBT Exams</h3>
-      <p className="text-xs text-gray-500">When lecturer publishes a CBT, it appears here. Submit it and lecturer sees your score in CBT Results.</p>
+      <h3 className="font-black">CBT Exams</h3>
+      <p className="text-xs text-gray-500">When lecturer publishes a CBT, it appears here.</p>
       {cbtExams.filter((e: any) => e.is_published !== false).map((e: any) => {
         const done = attempts.find((a: any) => a.exam_id === e.id);
         return (
-          <div key={e.id} className="border-2 rounded-2xl p-3 mt-2 flex justify-between items-center"><div><p className="font-black text-sm">{e.title} - {e.course_code}</p><p className="text-xs text-gray-500">{e.duration_minutes || 40} mins • {e.questions?.length || ''} Questions {done ? `• ✅ Submitted: ${done.score}/${done.total_marks}` : ''}</p></div>
-          {done ? <span className="px-3 py-1.5 bg-emerald-100 text-emerald-800 rounded-xl text-xs font-black">✅ Done {done.score}/{done.total_marks}</span> : <button onClick={() => { setSelectedExam(e); setShowExam(true); setAnswers({}); }} className="px-3 py-1.5 bg-emerald-700 text-white rounded-xl text-xs font-black">Start Exam</button>}</div>
+          <div key={e.id} className="border-2 rounded-2xl p-3 mt-2 flex justify-between items-center"><div><p className="font-black text-sm">{e.title} - {e.course_code}</p><p className="text-xs text-gray-500">{e.duration_minutes || 40} mins • {e.questions?.length || ''} Questions {done ? `• Submitted: ${done.score}/${done.total_marks}` : ''}</p></div>
+          {done ? <span className="px-3 py-1.5 bg-emerald-100 text-emerald-800 rounded-xl text-xs font-black">Done {done.score}/{done.total_marks}</span> : <button onClick={() => { setSelectedExam(e); setShowExam(true); setAnswers({}); }} className="px-3 py-1.5 bg-emerald-700 text-white rounded-xl text-xs font-black">Start Exam</button>}</div>
         );
       })}
-      {cbtExams.filter((e: any) => e.is_published !== false).length === 0 && <p className="text-center text-gray-500 py-4 text-sm">No CBT exam yet. Lecturer will publish soon.</p>}
+      {cbtExams.filter((e: any) => e.is_published !== false).length === 0 && <p className="text-center text-gray-500 py-4 text-sm">No CBT exam yet.</p>}
     </div>
   );
 };
 
-// ===== NEW: STUDENT ASSIGNMENTS - SEE LECTURER ASSIGNMENT + SUBMIT =====
 const StudentAssignments = ({ studentEmail, matricNo, studentName }: any) => {
   const [list, setList] = useState<any[]>([]); const [subs, setSubs] = useState<any[]>([]);
   const [answer, setAnswer] = useState<Record<string, string>>({}); const [file, setFile] = useState<Record<string, File | null>>({});
@@ -184,30 +174,29 @@ const StudentAssignments = ({ studentEmail, matricNo, studentName }: any) => {
       const row = { id: `SUB-${Date.now()}`, assignment_id: a.id, assignment_title: a.title, course_code: a.course_code, student_email: (studentEmail || '').toLowerCase(), student_name: studentName, matric_no: matricNo, answer_text: answer[a.id] || '', file_url: fileUrl, file_name: fileName, status: 'SUBMITTED', submitted_at: new Date().toISOString() };
       const { error } = await supabase.from('assignment_submissions').insert(row); if (error) alert('Submit failed: ' + error.message);
       const all = JSON.parse(localStorage.getItem('lcns_assignment_submissions') || '[]'); localStorage.setItem('lcns_assignment_submissions', JSON.stringify([row, ...all]));
-      alert('✅ Assignment Submitted! Lecturer will see it + grade you.'); window.dispatchEvent(new Event('lcns_storage_update')); load();
+      alert('Assignment Submitted!'); window.dispatchEvent(new Event('lcns_storage_update')); load();
     } catch (e: any) { alert('Submit failed: ' + e.message); }
     setLoading(false);
   };
   return (
     <div className="bg-white rounded-3xl border-2 border-orange-300 p-5 space-y-3">
-      <h3 className="font-black">📝 My Assignments ({list.length})</h3>
-      <p className="text-xs text-gray-500">Lecturer uploads assignment here. Download it, answer, submit — lecturer sees it + grades you.</p>
+      <h3 className="font-black">My Assignments ({list.length})</h3>
+      <p className="text-xs text-gray-500">Lecturer uploads assignment here. Download it, answer, submit.</p>
       {list.map((a: any) => { const mine = subs.find((s: any) => s.assignment_id === a.id); return (
         <div key={a.id} className="border-2 rounded-2xl p-4 space-y-2">
           <p className="font-black">{a.title} - {a.course_code} • {a.total_marks} marks • Due: {a.due_date || 'No date'}</p>
           <p className="text-xs text-gray-600">{a.instructions}</p>
           <p className="text-xs text-orange-700 font-bold">Lecturer: {a.lecturer_name}</p>
-          {a.file_url && <a href={a.file_url} target="_blank" className="text-blue-700 underline text-xs font-black">⬇️ Download Assignment File</a>}
-          {mine ? <p className="bg-emerald-50 border border-emerald-300 p-2 rounded-xl text-xs font-black">✅ Submitted • Status: {mine.status} {mine.score !== null && mine.score !== undefined ? `• Score: ${mine.score}/${a.total_marks}` : '• Awaiting grading'}</p> : (
-            <div className="space-y-2"><textarea value={answer[a.id] || ''} onChange={e => setAnswer({ ...answer, [a.id]: e.target.value })} placeholder="Type your answer here..." className="w-full p-2 border-2 rounded-xl text-xs" rows={3} /><input type="file" onChange={e => setFile({ ...file, [a.id]: e.target.files?.[0] || null })} className="p-2 border-2 rounded-xl text-xs" /><button onClick={() => submit(a)} disabled={loading} className="w-full bg-orange-700 text-white py-2.5 rounded-xl font-black text-xs disabled:opacity-50">{loading ? 'Submitting...' : '📤 SUBMIT ASSIGNMENT'}</button></div>
+          {a.file_url && <a href={a.file_url} target="_blank" className="text-blue-700 underline text-xs font-black">Download Assignment File</a>}
+          {mine ? <p className="bg-emerald-50 border border-emerald-300 p-2 rounded-xl text-xs font-black">Submitted • Status: {mine.status} {mine.score !== null && mine.score !== undefined ? `• Score: ${mine.score}/${a.total_marks}` : '• Awaiting grading'}</p> : (
+            <div className="space-y-2"><textarea value={answer[a.id] || ''} onChange={e => setAnswer({ ...answer, [a.id]: e.target.value })} placeholder="Type your answer here..." className="w-full p-2 border-2 rounded-xl text-xs" rows={3} /><input type="file" onChange={e => setFile({ ...file, [a.id]: e.target.files?.[0] || null })} className="p-2 border-2 rounded-xl text-xs" /><button onClick={() => submit(a)} disabled={loading} className="w-full bg-orange-700 text-white py-2.5 rounded-xl font-black text-xs disabled:opacity-50">{loading ? 'Submitting...' : 'SUBMIT ASSIGNMENT'}</button></div>
           )}
         </div> ); })}
-      {list.length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No assignment yet. Lecturer will upload soon.</p>}
+      {list.length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No assignment yet.</p>}
     </div>
   );
 };
 
-// ===== NEW: STUDENT COURSE REGISTRATION + APPROVAL + PRINT APPROVED FORM =====
 const StudentCourseRegistration = ({ matricNo, studentName, studentEmail, level, session, semester, availableCourses, carryovers }: any) => {
   const [selected, setSelected] = useState<string[]>([]);
   const [myRegs, setMyRegs] = useState<any[]>([]);
@@ -235,25 +224,40 @@ const StudentCourseRegistration = ({ matricNo, studentName, studentEmail, level,
       try { const { error } = await supabase.from('course_registrations').insert(rows); if (error) throw error; } catch (e) { console.log('supabase insert fallback to local', e); }
       const all = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]');
       localStorage.setItem('lcns_course_registrations', JSON.stringify([...rows, ...all]));
-      alert('✅ Registration submitted! Waiting for Exam Officer / HOD approval.');
+      alert('Registration submitted! Waiting for approval.');
       setSelected([]); loadMine(); window.dispatchEvent(new Event('lcns_storage_update'));
     } catch (e: any) { alert('Submit failed: ' + e.message); }
     setLoading(false);
   };
   const approved = myRegs.filter((r: any) => r.status === 'APPROVED');
   const pending = myRegs.filter((r: any) => r.status === 'PENDING');
-  const rejected = myRegs.filter((r: any) => r.status === 'REJECTED');
-  const printApprovedForm = () => {
+  const rejected = myRegs.filter((r: any) => r.status === 'REJECTED');  const printApprovedForm = async () => {
     if (approved.length === 0) return alert('No approved course yet. Wait for HOD / Exam Officer.');
     const w = window.open('', '_blank'); if (!w) return;
     const rows = approved.map((r: any, i: number) => `<tr><td style="border:1px solid #000;padding:8px">${i + 1}</td><td style="border:1px solid #000;padding:8px;font-weight:bold">${r.course_code}</td><td style="border:1px solid #000;padding:8px">${r.course_title}</td><td style="border:1px solid #000;padding:8px;text-align:center">${r.credit_unit}</td><td style="border:1px solid #000;padding:8px;text-align:center">${r.status}</td></tr>`).join('');
     const totalCU = approved.reduce((a: number, r: any) => a + Number(r.credit_unit || 0), 0);
+    const LOGO_URL = 'https://liqwfikatnkndbdbdarx.supabase.co/storage/v1/object/public/school-assets/logo-main-1792311488006.jpg';
+    let logoDataUrl = '';
+    try {
+      const res = await fetch(LOGO_URL);
+      if (res.ok) {
+        const blob = await res.blob();
+        logoDataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(blob);
+        });
+      }
+    } catch {}
+    const logoSrc = logoDataUrl || LOGO_URL;
+    const logoHtml = `<img src="${logoSrc}" style="width:85px;height:85px;object-fit:contain" />`;
     w.document.write(`<html><head><title>Approved Course Form - ${matricNo}</title></head><body style="font-family:Arial;padding:30px">
       <div style="text-align:center;border-bottom:4px double #000;padding-bottom:10px">
-        <img src="/logo.png" onerror="this.style.display='none'" style="width:85px;height:85px;object-fit:contain" />
+        ${logoHtml}
         <h1 style="margin:5px 0;font-size:23px">COLLEGE OF NURSING SCIENCES</h1>
-        <h2 style="margin:0;font-size:16px">CATHOLIC DIOCESE OF GBOKO</h2>
-        <p style="margin:5px 0;font-size:12px">P.M.B. 123, Gboko, Benue State | Email: info@lcns.edu.ng | APPROVED COURSE REGISTRATION FORM</p>
+        <h2 style="margin:0;font-size:16px">CATHOLIC DIOCESE OF GBOKO, BENUE STATE</h2>
+        <p style="margin:5px 0;font-size:12px">P.M.B. 1955, Gboko, Benue State | Email: info@lcns.edu.ng | APPROVED COURSE REGISTRATION FORM</p>
       </div>
       <h3 style="text-align:center;text-decoration:underline">APPROVED COURSE REGISTRATION FORM - ${session} - ${semester} Semester</h3>
       <table style="width:100%;font-size:13px"><tr><td><b>Full Name:</b> ${studentName}</td><td><b>Matric No:</b> ${matricNo}</td></tr><tr><td><b>Level:</b> ${level}</td><td><b>Session / Semester:</b> ${session} / ${semester}</td></tr><tr><td><b>Status:</b> <span style="color:green;font-weight:bold">APPROVED</span></td><td><b>Approved By:</b> ${approved[0]?.approved_by || ''} (${approved[0]?.approved_by_role || ''})</td></tr></table>
@@ -261,35 +265,34 @@ const StudentCourseRegistration = ({ matricNo, studentName, studentEmail, level,
       <p><b>Total Credit Units Approved: ${totalCU}</b> | Total Courses Approved: ${approved.length}</p>
       <div style="display:flex;justify-content:space-between;margin-top:60px;font-size:13px"><div>_________________________<br/>Student Signature & Date</div><div>_________________________<br/>Exam Officer / HOD Signature & Date</div><div>_________________________<br/>Provost / Registrar Stamp</div></div>
       <p style="text-align:center;font-size:11px;margin-top:30px">This form must be printed, signed and submitted to Exam Officer. Without approval stamp, registration is not valid.</p>
-      <script>window.print()</script></body></html>`);
+      <script>setTimeout(()=>window.print(), 800)</script></body></html>`);
     w.document.close();
   };
   const allToShow = [...availableCourses, ...(carryovers || []).filter((c: any) => !availableCourses.find((x: any) => (x.course_code || x.code) === c.course_code))];
   return (
     <div className="bg-white rounded-3xl border-2 p-5 space-y-4">
-      <h3 className="font-black">📝 Course Registration - {session} - {semester} Semester</h3>
+      <h3 className="font-black">Course Registration - {session} - {semester} Semester</h3>
       <div className="bg-yellow-50 border-2 border-yellow-400 p-3 rounded-xl text-xs font-bold">Select your courses → Submit → Wait for Exam Officer / HOD to APPROVE → Then PRINT Approved Form and submit hard copy.</div>
       <div className="grid md:grid-cols-2 gap-2">
         {allToShow.map((c: any) => {
           const code = c.course_code || c.code; const already = myRegs.find((r: any) => r.course_code === code);
           const isCarry = (carryovers || []).some((x: any) => x.course_code === code);
-          return <label key={code} className={`border-2 rounded-xl p-3 flex gap-2 cursor-pointer ${selected.includes(code) ? 'border-emerald-600 bg-emerald-50' : ''} ${isCarry ? 'border-red-300 bg-red-50' : ''}`}><input type="checkbox" checked={selected.includes(code)} disabled={!!already} onChange={() => toggle(code)} /><div><p className="font-black text-sm">{code} - {c.course_title || c.title} {isCarry ? '🔴 CARRYOVER' : ''}</p><p className="text-[11px] text-gray-500">{c.credit_unit || 3} CU • {already ? `Already: ${already.status}` : 'Not registered'}</p></div></label>
+          return <label key={code} className={`border-2 rounded-xl p-3 flex gap-2 cursor-pointer ${selected.includes(code) ? 'border-emerald-600 bg-emerald-50' : ''} ${isCarry ? 'border-red-300 bg-red-50' : ''}`}><input type="checkbox" checked={selected.includes(code)} disabled={!!already} onChange={() => toggle(code)} /><div><p className="font-black text-sm">{code} - {c.course_title || c.title} {isCarry ? 'CARRYOVER' : ''}</p><p className="text-[11px] text-gray-500">{c.credit_unit || 3} CU • {already ? `Already: ${already.status}` : 'Not registered'}</p></div></label>
         })}
       </div>
-      {allToShow.length === 0 && <p className="text-center text-gray-500 text-sm py-4">No courses for your level yet. Registrar will add soon.</p>}
-      <button onClick={submitReg} disabled={loading} className="w-full bg-emerald-800 text-white py-3 rounded-xl font-black">{loading ? 'Submitting...' : '📤 SUBMIT REGISTRATION FOR APPROVAL'}</button>
+      {allToShow.length === 0 && <p className="text-center text-gray-500 text-sm py-4">No courses for your level yet.</p>}
+      <button onClick={submitReg} disabled={loading} className="w-full bg-emerald-800 text-white py-3 rounded-xl font-black">{loading ? 'Submitting...' : 'SUBMIT REGISTRATION FOR APPROVAL'}</button>
       <div className="border-t pt-3">
         <h4 className="font-black text-sm">My Registration Status</h4>
-        <p className="text-xs">✅ Approved: {approved.length} | ⏳ Pending: {pending.length} | ❌ Rejected: {rejected.length}</p>
+        <p className="text-xs">Approved: {approved.length} | Pending: {pending.length} | Rejected: {rejected.length}</p>
         {myRegs.map((r: any) => (<div key={r.id} className="flex justify-between border rounded-xl p-2 mt-2 text-sm"><span><b>{r.course_code}</b> - {r.course_title}</span><span className={`font-black ${r.status === 'APPROVED' ? 'text-green-700' : r.status === 'REJECTED' ? 'text-red-700' : 'text-amber-700'}`}>{r.status} {r.approved_by ? `by ${r.approved_by}` : ''}</span></div>))}
-        {approved.length > 0 && <button onClick={printApprovedForm} className="w-full mt-3 bg-blue-900 text-white py-3 rounded-xl font-black">🖨️ PRINT APPROVED COURSE FORM (With School Name + Logo)</button>}
-        {approved.length === 0 && <p className="text-xs text-gray-500 mt-2">Print button will appear only after Exam Officer / HOD approves at least 1 course.</p>}
+        {approved.length > 0 && <button onClick={printApprovedForm} className="w-full mt-3 bg-blue-900 text-white py-3 rounded-xl font-black">PRINT APPROVED COURSE FORM (With School Name + Logo)</button>}
+        {approved.length === 0 && <p className="text-xs text-gray-500 mt-2">Print button will appear only after approval.</p>}
       </div>
     </div>
   );
 };
 
-// ===== SHARED: APPROVAL PANEL =====
 export const CourseApprovalPanel = ({ approverName, approverRole }: any) => {
   const [regs, setRegs] = useState<any[]>([]);
   const [filter, setFilter] = useState('PENDING');
@@ -305,19 +308,19 @@ export const CourseApprovalPanel = ({ approverName, approverRole }: any) => {
     localStorage.setItem('lcns_course_registrations', JSON.stringify(all));
     setRegs((prev: any[]) => prev.map((x: any) => list.find((y: any) => y.id === x.id) ? { ...x, status, approved_by: approverName, approved_by_role: approverRole } : x));
     window.dispatchEvent(new Event('lcns_storage_update'));
-    alert(status === 'APPROVED' ? '✅ Approved! Student can now print form.' : '❌ Rejected.');
+    alert(status === 'APPROVED' ? 'Approved! Student can now print form.' : 'Rejected.');
   };
   const shown = regs.filter((r: any) => filter === 'ALL' || r.status === filter);
   const byStudent: any = {}; shown.forEach((r: any) => { const k = `${r.matric_no}-${r.session}-${r.semester}`; if (!byStudent[k]) byStudent[k] = []; byStudent[k].push(r); });
   return (
     <div className="bg-white rounded-3xl border-2 p-5 space-y-3">
-      <h3 className="font-black">✅ Course Registration Approvals - {approverRole}</h3>
+      <h3 className="font-black">Course Registration Approvals - {approverRole}</h3>
       <div className="flex gap-2 flex-wrap">{['PENDING', 'APPROVED', 'REJECTED', 'ALL'].map(f => (<button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 rounded-full text-xs font-black ${filter === f ? 'bg-blue-900 text-white' : 'bg-slate-100'}`}>{f} ({regs.filter((r: any) => f === 'ALL' || r.status === f).length})</button>))}</div>
       {Object.entries(byStudent).map(([k, list]: any) => (
         <div key={k} className="border-2 rounded-2xl p-3">
           <p className="font-black text-sm">{list[0].student_name} - {list[0].matric_no} - {list[0].level} - {list[0].session} - {list[0].semester}</p>
           {list.map((r: any) => (<div key={r.id} className="flex justify-between text-sm border-b py-1"><span>{r.course_code} - {r.course_title} ({r.credit_unit} CU)</span><span className="font-black">{r.status}</span></div>))}
-          {list[0].status === 'PENDING' && <div className="flex gap-2 mt-2"><button onClick={() => act(list, 'APPROVED')} className="flex-1 bg-emerald-700 text-white py-2 rounded-xl font-black text-xs">✅ APPROVE ALL ({list.length})</button><button onClick={() => act(list, 'REJECTED')} className="flex-1 bg-red-600 text-white py-2 rounded-xl font-black text-xs">❌ REJECT ALL</button></div>}
+          {list[0].status === 'PENDING' && <div className="flex gap-2 mt-2"><button onClick={() => act(list, 'APPROVED')} className="flex-1 bg-emerald-700 text-white py-2 rounded-xl font-black text-xs">APPROVE ALL ({list.length})</button><button onClick={() => act(list, 'REJECTED')} className="flex-1 bg-red-600 text-white py-2 rounded-xl font-black text-xs">REJECT ALL</button></div>}
           {list[0].status !== 'PENDING' && <p className="text-[11px] text-gray-500 mt-1">Action by: {list[0].approved_by} ({list[0].approved_by_role})</p>}
         </div>
       ))}
@@ -405,7 +408,7 @@ export const StudentPortal: React.FC = () => {
       if (!supabase) { alert('Supabase not connected'); setUploadingPic(false); return; }
       const name = `${cleanEmail.replace(/[^a-z0-9]/gi, '_')}_${Date.now()}_${file.name.replace(/\s/g, '_')}`;
       const { error: upErr } = await supabase.storage.from('profile_pics').upload(name, file);
-      if (upErr) { alert('Storage failed: ' + upErr.message + ' - Create bucket profile_pics (Public) in Supabase Storage'); setUploadingPic(false); if (picInputRef.current) picInputRef.current.value = ''; return; }
+      if (upErr) { alert('Storage failed: ' + upErr.message); setUploadingPic(false); if (picInputRef.current) picInputRef.current.value = ''; return; }
       const { data: pub } = supabase.storage.from('profile_pics').getPublicUrl(name);
       const url = pub.publicUrl;
       setProfilePic(url);
@@ -416,8 +419,8 @@ export const StudentPortal: React.FC = () => {
       ['lcns_erp_current_user', 'lcns_current_user', 'lcns_user'].forEach(k => { const v = localStorage.getItem(k); if (v) { try { const p = JSON.parse(v); if ((p.email || '').toLowerCase() === cleanEmail) localStorage.setItem(k, JSON.stringify({ ...p, profile_pic: url, photo: url })); } catch {} } });
       const { data, error } = await supabase.from('users').update({ profile_pic: url, photo: url }).eq('email', cleanEmail).select();
       if (error) { alert('Backend NOT saved: ' + error.message); }
-      else if (!data || data.length === 0) { alert('Backend: 0 rows updated! No user with email ' + cleanEmail + ' in Supabase users table.'); }
-      else { alert('✅ Profile picture saved to BACKEND! It will show on Dashboard, ID Card, and Lecturer scoresheet.'); }
+      else if (!data || data.length === 0) { alert('Backend: 0 rows updated!'); }
+      else { alert('Profile picture saved to BACKEND!'); }
       window.dispatchEvent(new Event('lcns_storage_update'));
     } catch (e: any) { alert('Upload failed: ' + e.message); }
     setUploadingPic(false);
@@ -427,7 +430,7 @@ export const StudentPortal: React.FC = () => {
     if (!confirm('Remove profile picture?')) return;
     const cleanEmail = (safeCurrentUser?.email || '').toLowerCase().trim();
     setProfilePic(''); localStorage.removeItem(`lcns_pic_${cleanEmail}`); localStorage.removeItem('lcns_student_pic');
-    if (cleanEmail) { const { error } = await supabase.from('users').update({ profile_pic: null, photo: null }).eq('email', cleanEmail); if (error) alert('Remove failed in backend: ' + error.message); }
+    if (cleanEmail) { const { error } = await supabase.from('users').update({ profile_pic: null, photo: null }).eq('email', cleanEmail); if (error) alert('Remove failed: ' + error.message); }
     window.dispatchEvent(new Event('lcns_storage_update'));
   };
   useEffect(() => {
@@ -501,11 +504,11 @@ export const StudentPortal: React.FC = () => {
               <input ref={picInputRef} type="file" accept="image/*" onChange={handleProfilePicChange} className="hidden" />
             </div>
             <div>
-              <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300 bg-emerald-800 px-3 py-1 rounded-full">Student • {studentRealLevel.level} {studentRealLevel.semester} • {studentMatricSafe} • {isResultPublished ? '✅ Published' : '🔒 Awaiting Senate'} • CGPA {myCGPAData.cgpa.toFixed(2)} • Portal: {currentSessionPortal} • Courses: {supabaseCourses.length} Backend • Registered: {registeredCourses.length} • Backend: {backendRegistrations.length} {myCarryovers.length > 0 ? `• 🔴 Carryovers: ${myCarryovers.length}` : ''}</span>
+              <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300 bg-emerald-800 px-3 py-1 rounded-full">Student • {studentRealLevel.level} {studentRealLevel.semester} • {studentMatricSafe} • {isResultPublished ? 'Published' : 'Awaiting Senate'} • CGPA {myCGPAData.cgpa.toFixed(2)} • Portal: {currentSessionPortal}</span>
               <h1 className="text-xl sm:text-2xl font-black uppercase mt-1.5">{displayName} - {currentSessionPortal} - {studentRealLevel.level} {studentRealLevel.semester}</h1>
-              <p className="text-xs text-emerald-200">Matric: <strong className="text-white">{displayMatric}</strong> • {student.program} • Level: {studentRealLevel.level} {studentRealLevel.semester} Semester • CGPA: {myCGPAData.cgpa.toFixed(2)} • {myCGPAData.classification.class} • Available: {availableCourses.length} for {studentRealLevel.level} {studentRealLevel.semester} - Session {currentSessionPortal}</p>
+              <p className="text-xs text-emerald-200">Matric: <strong className="text-white">{displayMatric}</strong> • {student.program} • Level: {studentRealLevel.level} {studentRealLevel.semester} Semester • CGPA: {myCGPAData.cgpa.toFixed(2)} • {myCGPAData.classification.class}</p>
               <div className="flex gap-2 mt-2 flex-wrap">
-                <button onClick={() => picInputRef.current?.click()} className="px-3 py-1 bg-amber-400 text-black rounded-lg text-[11px] font-black">{uploadingPic ? 'Uploading...' : profilePic ? '📷 Change My Picture' : '📷 Upload My Picture'}</button>
+                <button onClick={() => picInputRef.current?.click()} className="px-3 py-1 bg-amber-400 text-black rounded-lg text-[11px] font-black">{uploadingPic ? 'Uploading...' : profilePic ? 'Change My Picture' : 'Upload My Picture'}</button>
                 {profilePic && <button onClick={removeProfilePic} className="px-3 py-1 bg-red-500 text-white rounded-lg text-[11px] font-black">Remove Picture</button>}
               </div>
             </div>
@@ -518,26 +521,26 @@ export const StudentPortal: React.FC = () => {
           </div>
         </div>
         <div className="mt-4 bg-white/10 p-2 rounded-xl text-[10px] flex flex-wrap gap-2">
-          <span className="bg-emerald-700 px-2 py-1 rounded-full">📚 Courses: {supabaseCourses.length} from Registrar Backend</span>
-          <span className="bg-blue-700 px-2 py-1 rounded-full">✅ Registered: {backendRegistrations.length} backend</span>
-          <span className="bg-purple-700 px-2 py-1 rounded-full">🎓 Promotion: {studentRealLevel.level} {studentRealLevel.semester} - Auto from backend when Registrar promotes</span>
-          <span className="bg-amber-500 text-black px-2 py-1 rounded-full">🚀 Session: {currentSessionPortal}</span>
+          <span className="bg-emerald-700 px-2 py-1 rounded-full">Courses: {supabaseCourses.length} from Registrar Backend</span>
+          <span className="bg-blue-700 px-2 py-1 rounded-full">Registered: {backendRegistrations.length} backend</span>
+          <span className="bg-purple-700 px-2 py-1 rounded-full">Promotion: {studentRealLevel.level} {studentRealLevel.semester}</span>
+          <span className="bg-amber-500 text-black px-2 py-1 rounded-full">Session: {currentSessionPortal}</span>
         </div>
         <div className="mt-4 pt-4 border-t border-emerald-800/80 flex flex-wrap gap-2 text-xs font-bold no-print">
-          <button onClick={() => setActiveTab('courses')} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'courses' ? 'bg-amber-500 text-slate-950 ring-2 ring-white' : 'bg-emerald-900/80 text-emerald-100'}`}><BookOpen className="w-3.5 h-3.5" /><span>📚 Courses - {availableCourses.length} - {currentSessionPortal}</span></button>
-          <button onClick={() => setActiveTab('register')} className={`px-4 py-2 rounded-xl ${activeTab === 'register' ? 'bg-white text-emerald-950 ring-2 ring-amber-400' : 'bg-emerald-900/80 text-emerald-100'}`}>📝 Register Courses</button>
+          <button onClick={() => setActiveTab('courses')} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'courses' ? 'bg-amber-500 text-slate-950 ring-2 ring-white' : 'bg-emerald-900/80 text-emerald-100'}`}><BookOpen className="w-3.5 h-3.5" /><span>Courses - {availableCourses.length} - {currentSessionPortal}</span></button>
+          <button onClick={() => setActiveTab('register')} className={`px-4 py-2 rounded-xl ${activeTab === 'register' ? 'bg-white text-emerald-950 ring-2 ring-amber-400' : 'bg-emerald-900/80 text-emerald-100'}`}>Register Courses</button>
           <button onClick={() => setActiveTab('results')} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'results' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-900/80 text-emerald-100'}`}><Award className="w-3.5 h-3.5" /><span>Results - {currentSessionPortal}</span></button>
-          <button onClick={() => setActiveTab('transcript')} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'transcript' ? 'bg-blue-600 text-white' : 'bg-blue-900/80 text-blue-100 border border-blue-400'}`}><FileText className="w-3.5 h-3.5" /><span>🎓 TRANSCRIPT - {currentSessionPortal}</span></button>
+          <button onClick={() => setActiveTab('transcript')} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'transcript' ? 'bg-blue-600 text-white' : 'bg-blue-900/80 text-blue-100 border border-blue-400'}`}><FileText className="w-3.5 h-3.5" /><span>TRANSCRIPT - {currentSessionPortal}</span></button>
           <button onClick={() => setActiveTab('fees')} className={`px-4 py-2 rounded-xl ${activeTab === 'fees' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-900/80 text-emerald-100'}`}>Fees - {currentSessionPortal}</button>
           <button onClick={() => setActiveTab('idcard')} className={`px-4 py-2 rounded-xl ${activeTab === 'idcard' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-900/80 text-emerald-100'}`}>ID Card - {currentSessionPortal}</button>
           <button onClick={() => setActiveTab('cbt')} className={`px-4 py-2 rounded-xl ${activeTab === 'cbt' ? 'bg-yellow-400 text-[#0f2e1f]' : 'bg-red-900/80 text-yellow-100'}`}>CBT - {currentSessionPortal}</button>
-          <button onClick={() => { setActiveTab('materials'); loadMaterials(); }} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'materials' ? 'bg-purple-600 text-white ring-2 ring-white' : 'bg-purple-900/80 text-purple-100'}`}><span>📄 Materials ({materials.length}) - {currentSessionPortal}</span></button>
-          <button onClick={() => setActiveTab('assignments')} className={`px-4 py-2 rounded-xl ${activeTab === 'assignments' ? 'bg-orange-400 text-black ring-2 ring-white' : 'bg-orange-900/80 text-orange-100'}`}>📝 Assignments</button>
+          <button onClick={() => { setActiveTab('materials'); loadMaterials(); }} className={`px-4 py-2 rounded-xl flex items-center gap-1.5 ${activeTab === 'materials' ? 'bg-purple-600 text-white ring-2 ring-white' : 'bg-purple-900/80 text-purple-100'}`}><span>Materials ({materials.length}) - {currentSessionPortal}</span></button>
+          <button onClick={() => setActiveTab('assignments')} className={`px-4 py-2 rounded-xl ${activeTab === 'assignments' ? 'bg-orange-400 text-black ring-2 ring-white' : 'bg-orange-900/80 text-orange-100'}`}>Assignments</button>
         </div>
       </div>
       {myCarryovers.length > 0 && (
         <div className="bg-red-50 border-2 border-red-400 rounded-3xl p-5 space-y-3">
-          <h3 className="font-black text-red-900 text-base">🔴 MY CARRYOVERS - {myCarryovers.length} COURSE{myCarryovers.length > 1 ? 'S' : ''} - YOU MUST RE-REGISTER THESE</h3>
+          <h3 className="font-black text-red-900 text-base">MY CARRYOVERS - {myCarryovers.length} COURSE{myCarryovers.length > 1 ? 'S' : ''}</h3>
           {myCarryovers.map((c: any, i: number) => (
             <div key={i} className="flex justify-between bg-white border rounded-xl p-3 text-sm"><span className="font-bold">{c.course_code} - {c.course_title}</span><span className="font-black text-red-700">{c.total_score} - {c.grade} - Attempt {c.attempt}</span></div>
           ))}
@@ -546,17 +549,17 @@ export const StudentPortal: React.FC = () => {
       {activeTab === 'register' && <StudentCourseRegistration matricNo={displayMatric} studentName={displayName} studentEmail={student.email} level={studentRealLevel.level} session={currentSessionPortal} semester={studentRealLevel.semester} availableCourses={availableCourses} carryovers={myCarryovers} />}
       {activeTab === 'courses' && (
         <div className="bg-white rounded-3xl border-2 p-5 space-y-3">
-          <h3 className="font-black">📚 Available Courses - {studentRealLevel.level} {studentRealLevel.semester} - {currentSessionPortal}</h3>
+          <h3 className="font-black">Available Courses - {studentRealLevel.level} {studentRealLevel.semester} - {currentSessionPortal}</h3>
           {availableCourses.map((c: any) => (
             <div key={c.id || c.course_code} className="border-2 rounded-2xl p-3 flex justify-between items-center"><div><p className="font-black text-sm">{c.course_code} - {c.course_title}</p><p className="text-xs text-gray-500">{c.credit_unit} CU • Lecturer: {c.lecturer_name}</p></div><span className="text-xs font-bold bg-emerald-100 px-2 py-1 rounded-full">{c.level}</span></div>
           ))}
-          {availableCourses.length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No courses found for your level. Registrar will assign soon.</p>}
+          {availableCourses.length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No courses found for your level.</p>}
         </div>
       )}
       {activeTab === 'results' && (
         <div className="bg-white rounded-3xl border-2 p-5 space-y-3">
-          <div className="flex justify-between"><h3 className="font-black">📊 My Results - {currentSessionPortal}</h3><button onClick={downloadResultCSV} className="px-3 py-1.5 bg-blue-900 text-white rounded-xl text-xs font-bold">📥 Download CSV</button></div>
-          {!isResultPublished && <p className="text-xs font-bold text-red-600 bg-red-50 border border-red-300 p-2 rounded-xl">🔒 Results awaiting Senate Ratification. Once Provost approves, your results will show here.</p>}
+          <div className="flex justify-between"><h3 className="font-black">My Results - {currentSessionPortal}</h3><button onClick={downloadResultCSV} className="px-3 py-1.5 bg-blue-900 text-white rounded-xl text-xs font-bold">Download CSV</button></div>
+          {!isResultPublished && <p className="text-xs font-bold text-red-600 bg-red-50 border border-red-300 p-2 rounded-xl">Results awaiting Senate Ratification.</p>}
           <div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-900 text-white"><tr><th className="p-2 text-left">Course</th><th className="p-2">Score</th><th className="p-2">Grade</th><th className="p-2">Remark</th></tr></thead><tbody>{resultComputation.filter((r: any) => r.matricNo === studentMatricSafe).map((r: any, i: number) => { const g = gradeSystem(r.score || r.totalScore || 0); return <tr key={i} className="border-b"><td className="p-2 font-bold">{r.course_code || r.courseCode} - {r.course_title || r.courseTitle}</td><td className="p-2 text-center font-black">{r.score || r.totalScore}</td><td className="p-2 text-center">{g.grade}</td><td className="p-2 text-center">{g.remark}</td></tr>; })}</tbody></table></div>
           {resultComputation.filter((r: any) => r.matricNo === studentMatricSafe).length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No results yet.</p>}
         </div>
@@ -565,28 +568,28 @@ export const StudentPortal: React.FC = () => {
         <div className="bg-white rounded-3xl border-2 p-5">
           <div className="flex items-center gap-3">
             {profilePic ? <img src={profilePic} className="w-16 h-16 rounded-full object-cover border-2 border-blue-900" alt="" /> : <div className="w-16 h-16 rounded-full bg-blue-900 text-white flex items-center justify-center font-black text-xl">{displayName.charAt(0)}</div>}
-            <div><h3 className="font-black">🎓 OFFICIAL ACADEMIC TRANSCRIPT</h3><p className="text-xs text-gray-500">College of Nursing Sciences, Catholic Diocese of Gboko</p></div>
+            <div><h3 className="font-black">OFFICIAL ACADEMIC TRANSCRIPT</h3><p className="text-xs text-gray-500">College of Nursing Sciences, Catholic Diocese of Gboko, Benue State</p></div>
           </div>
-          <div className="mt-4 grid grid-cols-2 gap-2 text-[12px] border-2 border-black p-3 bg-gray-50"><div><b>Full Name:</b> <span className="uppercase font-bold">{displayName}</span></div><div><b>Matric No:</b> <b>{displayMatric}</b></div><div><b>Level:</b> {studentRealLevel.level}</div><div><b>CGPA (ND1→HND2):</b> <b className="text-blue-700 text-[14px]">{myCGPAData.cgpa.toFixed(2)}</b></div></div>
-          <div className="mt-4"><button onClick={() => window.print()} className="bg-blue-900 text-white px-8 py-3 rounded font-bold">🖨️ PRINT OFFICIAL TRANSCRIPT (WITH GPA & CGPA)</button></div>
+          <div className="mt-4 grid grid-cols-2 gap-2 text-[12px] border-2 border-black p-3 bg-gray-50"><div><b>Full Name:</b> <span className="uppercase font-bold">{displayName}</span></div><div><b>Matric No:</b> <b>{displayMatric}</b></div><div><b>Level:</b> {studentRealLevel.level}</div><div><b>CGPA:</b> <b className="text-blue-700 text-[14px]">{myCGPAData.cgpa.toFixed(2)}</b></div></div>
+          <div className="mt-4"><button onClick={() => window.print()} className="bg-blue-900 text-white px-8 py-3 rounded font-bold">PRINT OFFICIAL TRANSCRIPT</button></div>
         </div>
       )}
       {activeTab === 'fees' && (
         <div className="bg-white rounded-3xl border-2 p-5">
-          <h3 className="font-black">💰 Fees - {currentSessionPortal}</h3>
+          <h3 className="font-black">Fees - {currentSessionPortal}</h3>
           {studentPayments.map((p: any, i: number) => (<div key={i} className="border rounded-xl p-3 mt-2 flex justify-between text-sm"><span>{p.description || p.purpose || 'Payment'}</span><span className="font-black">₦{Number(p.amount || 0).toLocaleString()} - {p.status || 'Paid'}</span></div>))}
           {studentPayments.length === 0 && <p className="text-center text-gray-500 py-6 text-sm">No payment record yet.</p>}
         </div>
       )}
       {activeTab === 'idcard' && (
         <div className="bg-white rounded-3xl border-2 p-5 text-center">
-          <h3 className="font-black">🪪 Student ID Card</h3>
+          <h3 className="font-black">Student ID Card</h3>
           <div className="mx-auto mt-4 max-w-sm border-2 border-emerald-900 rounded-2xl p-4 bg-emerald-50">
             {profilePic ? <img src={profilePic} className="w-24 h-24 rounded-full object-cover mx-auto border-4 border-emerald-900" alt="" /> : <div className="w-24 h-24 rounded-full bg-emerald-800 mx-auto flex items-center justify-center text-white text-2xl font-black">{displayName.charAt(0)}</div>}
             <p className="font-black mt-2 uppercase">{displayName}</p>
             <p className="text-xs">{displayMatric} • {studentRealLevel.level} • {student.program}</p>
             <p className="text-[10px] mt-1 bg-emerald-900 text-white inline-block px-2 py-1 rounded">COLLEGE OF NURSING SCIENCES, GBOKO</p>
-            <div className="mt-3 flex justify-center gap-2"><button onClick={() => picInputRef.current?.click()} className="px-3 py-1.5 bg-amber-400 text-black rounded-lg text-[11px] font-black">{profilePic ? '📷 Change ID Picture' : '📷 Upload ID Picture'}</button><button onClick={() => window.print()} className="px-3 py-1.5 bg-emerald-900 text-white rounded-lg text-[11px] font-black">🖨️ Print ID</button></div>
+            <div className="mt-3 flex justify-center gap-2"><button onClick={() => picInputRef.current?.click()} className="px-3 py-1.5 bg-amber-400 text-black rounded-lg text-[11px] font-black">{profilePic ? 'Change ID Picture' : 'Upload ID Picture'}</button><button onClick={() => window.print()} className="px-3 py-1.5 bg-emerald-900 text-white rounded-lg text-[11px] font-black">Print ID</button></div>
           </div>
         </div>
       )}
@@ -595,10 +598,10 @@ export const StudentPortal: React.FC = () => {
       {activeTab === 'materials' && (
         <div className="bg-white rounded-3xl border-2 border-purple-300 p-5 space-y-3">
           <div className="flex justify-between items-center">
-            <h3 className="font-black text-purple-900">📄 Lecture Materials - Download PDF</h3>
-            <button onClick={loadMaterials} className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-black">🔄 REFRESH</button>
+            <h3 className="font-black text-purple-900">Lecture Materials - Download PDF</h3>
+            <button onClick={loadMaterials} className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-black">REFRESH</button>
           </div>
-          <p className="text-xs text-gray-500">Only materials for your registered courses show here. When lecturer uploads, it appears automatically.</p>
+          <p className="text-xs text-gray-500">Only materials for your registered courses show here.</p>
           {materials.map((m: any) => (
             <div key={m.id} className="flex justify-between items-center border-2 rounded-2xl p-3 bg-slate-50 gap-3">
               <div className="flex items-center gap-3 min-w-0">
@@ -610,10 +613,10 @@ export const StudentPortal: React.FC = () => {
                   <p className="text-[11px] text-gray-500">{m.file_name} • {m.file_size ? `${(m.file_size / 1024).toFixed(0)} KB` : ''} • {m.created_at ? new Date(m.created_at).toLocaleDateString() : ''}</p>
                 </div>
               </div>
-              <a href={m.file_url} target="_blank" rel="noreferrer" download className="px-4 py-2.5 bg-purple-700 text-white rounded-xl text-xs font-black shrink-0">⬇️ DOWNLOAD PDF</a>
+              <a href={m.file_url} target="_blank" rel="noreferrer" download className="px-4 py-2.5 bg-purple-700 text-white rounded-xl text-xs font-black shrink-0">DOWNLOAD PDF</a>
             </div>
           ))}
-          {materials.length === 0 && <p className="text-center text-gray-500 py-8 text-sm">No materials yet.<br />When your lecturer uploads PDF from his Materials tab, it will appear here.</p>}
+          {materials.length === 0 && <p className="text-center text-gray-500 py-8 text-sm">No materials yet.<br />When your lecturer uploads PDF, it will appear here.</p>}
         </div>
       )}
     </div>
