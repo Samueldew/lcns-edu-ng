@@ -68,12 +68,17 @@ export const ExamOfficerDashboard: React.FC = () => {
   const [regLoading, setRegLoading] = useState(false);
   const normSem = (s:any) => { const v = String(s||'').toLowerCase(); if (v.includes('second') || v.includes('2nd') || v==='2') return 'Second'; return 'First'; };
   const normCode = (s:any) => String(s||'').toUpperCase().trim();
+  const getRegName = (r:any) => r.student_name || r.full_name || r.name || r.studentName || '';
+  const getRegEmail = (r:any) => r.student_email || r.email || '';
   const loadAllRegs = async () => {
     setRegLoading(true);
     try {
-      const { data } = await supabase.from('course_registrations').select('*').order('created_at', { ascending: false });
+      const { data, error } = await supabase.from('course_registrations').select('*').order('created_at', { ascending: false });
+      if (error) { console.log('loadAllRegs backend failed:', error.message); }
       if (data && data.length > 0) { setAllRegs(data); setRegLoading(false); return; }
-    } catch {}
+      // Backend empty -> show local only as fallback, but mark it
+      if (data && data.length === 0) { const local = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]'); setAllRegs(local); setRegLoading(false); return; }
+    } catch (e) { console.log(e); }
     setAllRegs(JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]'));
     setRegLoading(false);
   };
@@ -82,9 +87,12 @@ export const ExamOfficerDashboard: React.FC = () => {
     if (statusVal==='REJECTED' && !confirm('Reject this registration?')) return;
     try {
       for (const r of list) {
-        await supabase.from('course_registrations').update({ status: statusVal, approved_by: displayName, approved_by_role: displayRole, approved_at: new Date().toISOString() }).eq('id', r.id);
+        // Skip local-only REG- ids - they are not in Supabase (uuid). They must re-register / sync first.
+        if (r.id && String(r.id).startsWith('REG-')) { alert('This registration is still only on student phone (local REG- id). Ask student to click SYNC MY OLD REGISTRATION TO EXAMS OFFICER, then approve again.'); return; }
+        const { error } = await supabase.from('course_registrations').update({ status: statusVal, approved_by: displayName, approved_by_role: displayRole, approved_at: new Date().toISOString() }).eq('id', r.id);
+        if (error) { alert('BACKEND APPROVE FAILED: ' + error.message + ' - NOT saved. Check Supabase RLS / table.'); return; }
       }
-    } catch (e) { console.log('approve supabase failed, fallback local', e); }
+    } catch (e:any) { alert('Approve failed: ' + e.message); return; }
     const all = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]').map((x:any) => list.find((y:any)=>y.id===x.id) ? { ...x, status: statusVal, approved_by: displayName, approved_by_role: displayRole, approved_at: new Date().toISOString() } : x);
     const existingIds = new Set(all.map((x:any)=>x.id));
     const toAdd = list.filter((r:any)=>!existingIds.has(r.id)).map((r:any)=>({ ...r, status: statusVal, approved_by: displayName, approved_by_role: displayRole }));
@@ -94,7 +102,7 @@ export const ExamOfficerDashboard: React.FC = () => {
     alert(statusVal==='APPROVED' ? `✅ APPROVED! Lecturer will now see these students on scoresheet for ${list[0]?.course_code}. Student can now print Approved Form.` : '❌ Rejected.');
   };
   const shownRegs = allRegs.filter((r:any) => regFilter==='ALL' || (r.status||'PENDING').toUpperCase()===regFilter).filter((r:any) => {
-    if (!regSearch) return true; const t = regSearch.toLowerCase(); return (r.matric_no||'').toLowerCase().includes(t) || (r.student_name||'').toLowerCase().includes(t) || (r.course_code||'').toLowerCase().includes(t);
+    if (!regSearch) return true; const t = regSearch.toLowerCase(); return (r.matric_no||'').toLowerCase().includes(t) || getRegName(r).toLowerCase().includes(t) || (r.course_code||'').toLowerCase().includes(t);
   });
   const regsByStudent:any = {}; shownRegs.forEach((r:any) => { const k = `${r.matric_no}|${r.session}|${normSem(r.semester)}`; if (!regsByStudent[k]) regsByStudent[k]=[]; regsByStudent[k].push(r); });
 
@@ -110,7 +118,6 @@ export const ExamOfficerDashboard: React.FC = () => {
     return courses.find((c:any) => getCode(c).toString().toUpperCase().trim() === codeToFind);
   };
   const getPassMarkForResult = (r:any) => {
-    // If result itself carries is_core (from Lecturer / Supabase), use it first
     if ((r as any).is_core === true || (r as any).course_type === 'CORE') return 50;
     if ((r as any).is_core === false || (r as any).course_type === 'GENERAL') return 40;
     const course = getCourseForResult(r);
@@ -119,13 +126,11 @@ export const ExamOfficerDashboard: React.FC = () => {
   const getGradeForResult = (score:number, r:any) => {
     const pass = getPassMarkForResult(r);
     if (pass === 50) {
-      // NURSING CORE: 50 is pass, no C/D below 50
       if (score >= 70) return { grade: 'A', point: 4.0 };
       if (score >= 60) return { grade: 'AB', point: 3.5 };
       if (score >= 50) return { grade: 'B', point: 3.0 };
       return { grade: 'F', point: 0 };
     } else {
-      // GENERAL: 40 is pass - NBTE scale
       if (score >= 70) return { grade: 'A', point: 4.0 };
       if (score >= 60) return { grade: 'AB', point: 3.5 };
       if (score >= 50) return { grade: 'B', point: 3.0 };
@@ -139,7 +144,6 @@ export const ExamOfficerDashboard: React.FC = () => {
     const found = getCourseForResult(r);
     return found ? Number(getUnit(found)) : 3;
   };
-  // Change course type from Courses tab / Exam Officer
   const handleSetCourseType = async (course:any, type:string) => {
     const codeV = getCode(course);
     const isCore = type === 'CORE';
@@ -183,7 +187,6 @@ export const ExamOfficerDashboard: React.FC = () => {
     try {
       const { data, error } = await supabase.from('student_results_workflow').select('*').order('session', { ascending: true });
       if (error) throw error; const all = data || [];
-      // Re-calculate F using CORE rule, not trusting old grade column
       const withCorrectGrade = all.map((r:any) => {
         const score = Number(r.total_score ?? r.score ?? 0);
         const { grade } = getGradeForResult(score, r);
@@ -240,43 +243,14 @@ export const ExamOfficerDashboard: React.FC = () => {
       try { const supCourses = await ApiService.getAllCourses(); const supAssignments = await ApiService.getAllAssignments(); const map: any = {}; (supAssignments || []).forEach((a:any)=>{ map[a.course_id] = a.lecturer_name; }); if (supCourses && supCourses.length > 0) { const withLecturer = supCourses.map((c:any)=> ({ ...c, course_title: c.course_title || c.title, title: c.course_title || c.title, course_code: c.course_code || c.code, code: c.course_code || c.code, credit_unit: c.credit_unit ?? c.unit ?? 3, units: c.credit_unit ?? c.unit ?? 3, lecturer_name: map[c.id] || c.lecturer_name || 'Not Assigned Yet', lecturerName: map[c.id] || c.lecturer_name || 'Not Assigned Yet' })); setCourses(withLecturer as any); localStorage.setItem('lcns_courses', JSON.stringify(withLecturer)); } } catch(e){ console.log('Exam Officer courses fallback', e); }
     } catch {}
   };
-  useEffect(() => { loadVetData(); loadFromLecturer(); loadCarryoverHistory(); }, []);
-  const handleManualCorrection = (id: string) => {
-    const updated = examSubmissions.map((r:any) => r.id === id || r.scoreId === id ? {...r, score: editScore, totalScore: editScore, total_score: editScore} : r);
-    localStorage.setItem('lcns_results', JSON.stringify(updated)); localStorage.setItem('lcns_exam_officer_submitted', JSON.stringify(updated)); setExamSubmissions(updated); setComputationResults(updated); setEditingId(null); StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_MANUAL_CORRECTION',`Exam Officer ${displayName} corrected score ${id} to ${editScore}`); alert(`✅ Score corrected to ${editScore} and saved!`);
-  };
-  const handleForwardToRegistrar = () => {
-    if(examSubmissions.length === 0) { alert('No results to forward'); return; }
-    localStorage.setItem('lcns_exam_forwarded_to_hod', 'true'); localStorage.setItem('lcns_exam_forwarded_date', new Date().toISOString()); localStorage.setItem('lcns_exam_vet_status', 'FORWARDED_TO_HOD'); localStorage.setItem('lcns_results_exam_vetted', JSON.stringify(examSubmissions)); localStorage.setItem('lcns_results_hod_inbox', JSON.stringify(examSubmissions)); localStorage.setItem('lcns_exam_officer_submitted', JSON.stringify(examSubmissions)); setVetStatus('FORWARDED_TO_HOD'); StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_FORWARD_TO_HOD',`Exam Officer ${displayName} vetted and forwarded ${examSubmissions.length} results to HOD`); alert(`✅ Exam Officer Vetted OK! Forwarded ${examSubmissions.length} results to HOD.`); window.dispatchEvent(new Event('lcns_storage_update'));
-  };
-  const handleReturnToExamOfficer = () => {
-    const reason = prompt('Enter reason to return to Lecturer:'); if(!reason) return; localStorage.setItem('lcns_exam_vet_status', 'RETURNED_TO_LECTURER'); localStorage.setItem('lcns_exam_return_reason', reason); localStorage.setItem('lcns_exam_return_date', new Date().toISOString()); localStorage.setItem('lcns_results_returned_to_lecturer', JSON.stringify({reason, date: new Date().toISOString(), by: displayName})); setVetStatus('RETURNED_TO_LECTURER'); StorageService.logAction(displayEmail, displayRole,'EXAM_OFFICER_RETURN_TO_LECTURER',`Exam Officer ${displayName} returned result to Lecturer: ${reason}`); alert(`↩️ Returned to Lecturer. Reason: ${reason}`);
-  };
-  const downloadMasterPDF = () => {
-    const rows = examSubmissions.map((r:any)=>{ const score = Number(r.score ?? r.total_score ?? 0); const unit = getUnitForResult(r); const { grade, point } = getGradeForResult(score, r); const qp = (point * unit).toFixed(1); return `<tr><td>${r.matricNo||r.matric_no}</td><td>${r.fullName||''}</td><td>${r.courseCode||r.course_code}</td><td>${unit}</td><td><b>${score}</b></td><td>${grade}</td><td>${point.toFixed(1)}</td><td>${qp}</td><td>${gpaByMatric[r.matricNo||r.matric_no]?.gpa ?? '-'}</td></tr>`; }).join('');
-    const html = `<html><head><style>body{font-family:Arial; font-size:10px;} table{width:100%; border-collapse:collapse;} th,td{border:1px solid #000; padding:4px; text-align:center;} th{background:#0a4d2e; color:#fff;} .header{text-align:center; border-bottom:3px solid #000;}</style></head><body><div class="header"><h2>LABE COLLEGE - EXAM OFFICER VETTED - ${levelFilter}</h2><p>Exam Officer: ${displayName} | Status: ${vetStatus} | Core: Pass 50 (A=4.0, AB=3.5, B=3.0, F=0) | General: Pass 40 (A=4.0, AB=3.5, B=3.0, BC=2.5, C=2.0, F=0)</p></div><table><tr><th>Matric</th><th>Name</th><th>Course</th><th>Unit</th><th>Total</th><th>Grade</th><th>Point</th><th>QP</th><th>CGPA</th></tr>${rows}</table></body></html>`;
-    const win = window.open('', '_blank'); if(win){ win.document.write(html); win.document.close(); win.focus(); setTimeout(()=>win.print(), 500); }
-  };
-  const downloadMasterExcel = () => {
-    let csv = 'Matric,Name,Course,Unit,Total,Grade,GradePoint,QualityPoint,CGPA,PassMark\n';
-    examSubmissions.forEach((r:any)=>{ const score = Number(r.score ?? r.total_score ?? 0); const unit = getUnitForResult(r); const { grade, point } = getGradeForResult(score, r); const qp = point * unit; const cgpa = gpaByMatric[r.matricNo||r.matric_no]?.gpa ?? ''; csv += `"${r.matricNo||r.matric_no}","${r.fullName||''}","${r.courseCode||r.course_code}","${unit}","${score}","${grade}","${point}","${qp}","${cgpa}","${getPassMarkForResult(r)}"\n`; });
-    const blob = new Blob([csv], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `ExamOfficer_Master_${new Date().toISOString().slice(0,10)}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a);
-  };
-  const filteredVet = examSubmissions.filter((r:any)=>{ if(selectedMatricForGPA !== 'ALL' && (r.matricNo||r.matric_no) !== selectedMatricForGPA) return false; if(!searchVet) return true; const term = searchVet.toLowerCase(); return (r.matricNo||r.matric_no||'').toLowerCase().includes(term) || (r.fullName||'').toLowerCase().includes(term) || (r.courseCode||r.course_code||'').toLowerCase().includes(term); });
-  const filteredStudents = students.filter((s: any) => { if (levelFilter !== 'ALL' && s.level !== levelFilter) return false; if (!searchBiodata) return true; return `${s.fullName} ${s.matricNo}`.toLowerCase().includes(searchBiodata.toLowerCase()); });
-  const filteredIndividual = students.filter((s: any) => { if (!searchIndividual) return true; const term = searchIndividual.toLowerCase().trim(); return s.fullName.toLowerCase().includes(term) || s.matricNo.toLowerCase().includes(term); });
-  const handleCreateCourse = (e: React.FormEvent) => { e.preventDefault(); if (!code || !title) return; const newCourse: any = { id: 'crs-' + Date.now(), code: code.toUpperCase(), course_code: code.toUpperCase(), title, course_title: title, units, credit_unit: units, level, semester, department: 'Nursing Sciences', lecturerName, lecturer_name: lecturerName, is_core: isCoreNewCourse, course_type: isCoreNewCourse ? 'CORE' : 'GENERAL' }; const updated = [...courses, newCourse]; StorageService.saveCourses(updated); setCourses(updated as any); StorageService.logAction(displayEmail, displayRole,'ADD_COURSE',`Allocated course ${code}: ${title} to ${lecturerName} - ${isCoreNewCourse ? 'CORE 50' : 'GENERAL 40'}`); setCode(''); setTitle(''); setIsCoreNewCourse(false); setShowAddCourse(false); };
-  const filteredUsers = users.filter((u:any)=> u.role==='STUDENT').filter((u:any)=>{ if(!userSearch) return true; const t=userSearch.toLowerCase(); return (u.fullName||'').toLowerCase().includes(t) || (u.matricNumber||u.matric_no||'').toLowerCase().includes(t) || (u.phone||'').toLowerCase().includes(t) || (u.sex||'').toLowerCase().includes(t); });
-  const currentGPA = selectedMatricForGPA === 'ALL' ? null : gpaByMatric[selectedMatricForGPA];
-
-  return (
+  useEffect(() => { loadVetData(); loadFromLecturer(); loadCarryoverHistory(); }, []);  return (
     <div className="space-y-8">
       <div className="bg-gradient-to-r from-emerald-950 via-emerald-900 to-slate-900 text-white rounded-3xl p-6 sm:p-8 shadow-xl border border-emerald-800">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300 bg-emerald-800 px-3 py-1 rounded-full">EXAM OFFICER • {displayRole} • {displayEmail} • Students: {filteredUsers.length} • Courses: {courses.length} • Carryovers: {carryoverList.length}</span>
             <h1 className="text-2xl sm:text-3xl font-black uppercase mt-2">{displayName}</h1>
-            <p className="text-xs text-emerald-200">Exam Officer — First Approval for Course Registration — First Vetting for Results — Then HOD — Backend: {users.length} | 🔴 Core Pass 50 | 🟢 General Pass 40</p>
+            <p className="text-xs text-emerald-200">LABE College of Nursing Sciences, Catholic Diocese of Gboko, Benue State — P.M.B. 1955, Gboko — Exam Officer — First Approval for Course Registration — First Vetting for Results — Then HOD — Backend: {users.length} | 🔴 Core Pass 50 | 🟢 General Pass 40</p>
             {workflowStatus && <div className="mt-3 p-3 bg-emerald-500/20 border border-emerald-400 rounded-xl text-xs font-bold">{workflowStatus}</div>}
           </div>
           <button onClick={() => setShowAddCourse(true)} className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black rounded-xl shadow-md"><Plus className="w-4 h-4"/><span>Allocate New Course</span></button>
@@ -300,7 +274,7 @@ export const ExamOfficerDashboard: React.FC = () => {
         <div className="bg-white rounded-3xl border-2 border-blue-400 p-6 space-y-4">
           <div className="bg-blue-50 border-2 border-blue-300 p-4 rounded-xl">
             <h2 className="text-lg font-black text-blue-900">📚 Course Registration — First Approval (Exam Officer)</h2>
-            <p className="text-xs font-bold mt-1">Flow: Student Registers → Exam Officer APPROVES HERE → HOD sees it → Lecturer Scoresheet shows student → Student Prints Approved Form</p>
+            <p className="text-xs font-bold mt-1">Flow: Student Registers → Exam Officer APPROVES HERE → Lecturer Scoresheet shows student (APPROVED only) → Student Prints Approved Form</p>
             <p className="text-xs mt-1">Total: <b>{allRegs.length}</b> | Pending: <b>{allRegs.filter((r:any)=>(r.status||'PENDING')==='PENDING').length}</b> | Approved: <b>{allRegs.filter((r:any)=>r.status==='APPROVED').length}</b></p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -312,7 +286,7 @@ export const ExamOfficerDashboard: React.FC = () => {
           {Object.keys(regsByStudent).length===0 && !regLoading && <div className="p-8 text-center text-gray-500 text-sm">No registrations in {regFilter} yet.<br/>Student must go: Student Portal → 📝 Register Courses → Select course → Submit.<br/>If student already submitted but you see 0, check Supabase table <b>course_registrations</b>.</div>}
           {Object.entries(regsByStudent).map(([k, list]:any) => (
             <div key={k} className="border-2 rounded-2xl p-4">
-              <p className="font-black text-sm">{list[0].student_name} - {list[0].matric_no} - {list[0].level} - {list[0].session} - {normSem(list[0].semester)} Semester</p>
+              <p className="font-black text-sm">{getRegName(list[0])} - {list[0].matric_no} - {list[0].level} - {list[0].session} - {normSem(list[0].semester)} Semester</p>
               <p className="text-[11px] text-gray-500">Semester saved as "{list[0].semester}" → normalized to {normSem(list[0].semester)} so Lecturer will find it.</p>
               {list.map((r:any) => (<div key={r.id} className="flex justify-between text-sm border-b py-1"><span>{r.course_code} - {r.course_title} ({r.credit_unit} CU)</span><span className={`font-black ${r.status==='APPROVED'?'text-green-700':r.status==='REJECTED'?'text-red-700':'text-amber-700'}`}>{r.status||'PENDING'}</span></div>))}
               {(list[0].status||'PENDING')==='PENDING' && <div className="flex gap-2 mt-2"><button onClick={()=>approveRegGroup(list,'APPROVED')} className="flex-1 bg-emerald-700 text-white py-2.5 rounded-xl font-black text-xs">✅ APPROVE ALL ({list.length}) → Lecturer Scoresheet + Student Print</button><button onClick={()=>approveRegGroup(list,'REJECTED')} className="flex-1 bg-red-600 text-white py-2.5 rounded-xl font-black text-xs">❌ REJECT ALL</button></div>}
