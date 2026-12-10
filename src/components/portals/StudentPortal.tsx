@@ -201,29 +201,79 @@ const StudentCourseRegistration = ({ matricNo, studentName, studentEmail, level,
   const [selected, setSelected] = useState<string[]>([]);
   const [myRegs, setMyRegs] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [syncMsg, setSyncMsg] = useState('');
+  const isMine = (r: any) => (r.matric_no === matricNo || r.matricNo === matricNo || r.matric_number === matricNo || (r.email || r.student_email || '').toLowerCase() === (studentEmail || '').toLowerCase());
+  const normalizeLocal = (local: any[]) => {
+    const out: any[] = [];
+    local.forEach((r: any) => {
+      if (r.courses && Array.isArray(r.courses)) {
+        r.courses.forEach((c: any) => out.push({ id: `REG-${Date.now()}-${c.code}-${Math.floor(Math.random()*1000)}`, matric_no: matricNo, student_name: studentName, student_email: (studentEmail||'').toLowerCase(), level, session: r.session || session, semester: r.semester || semester, course_code: c.code, course_title: c.title, credit_unit: c.units || 3, status: r.status === 'APPROVED' ? 'APPROVED' : 'PENDING', created_at: r.createdAt || new Date().toISOString() }));
+      } else if (r.course_code) {
+        out.push({ id: r.id || `REG-${Date.now()}-${r.course_code}`, matric_no: matricNo, student_name: studentName, student_email: (studentEmail||'').toLowerCase(), level, session: r.session || session, semester: r.semester || semester, course_code: r.course_code, course_title: r.course_title, credit_unit: r.credit_unit || 3, status: r.status || 'PENDING', created_at: r.created_at || new Date().toISOString() });
+      }
+    });
+    return out;
+  };
+  const syncOldToBackend = async () => {
+    try {
+      const allLocal = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]');
+      const mineLocal = allLocal.filter(isMine);
+      if (mineLocal.length === 0) { setSyncMsg('No old local registration found on this phone.'); return; }
+      const rows = normalizeLocal(mineLocal);
+      // Only push rows for current session to avoid mixing old sessions
+      const toPush = rows.filter((r: any) => r.session === session);
+      if (toPush.length === 0) { setSyncMsg('Old registration is for a different session (' + (mineLocal[0]?.session || '') + '). Register again for ' + session); return; }
+      const { data: existing } = await supabase.from('course_registrations').select('course_code').eq('matric_no', matricNo).eq('session', session);
+      const existingCodes = (existing || []).map((x: any) => x.course_code);
+      const fresh = toPush.filter((r: any) => !existingCodes.includes(r.course_code));
+      if (fresh.length === 0) { setSyncMsg('Already synced - Exams Officer should see it. Ask him to refresh + filter ALL.'); await loadMine(); return; }
+      const { error } = await supabase.from('course_registrations').insert(fresh);
+      if (error) { if (error.code === '23505' || String(error.message).includes('duplicate')) setSyncMsg('Already in backend - Exams Officer should see it after refresh.'); else setSyncMsg('Sync failed: ' + error.message); return; }
+      setSyncMsg(`Synced ${fresh.length} course(s) to backend! Exams Officer can now see you.`);
+      await loadMine();
+    } catch (e: any) { setSyncMsg('Sync failed: ' + e.message); }
+  };
   const loadMine = async () => {
     try {
       const { data } = await supabase.from('course_registrations').select('*').eq('matric_no', matricNo).eq('session', session).order('created_at');
       if (data && data.length > 0) { setMyRegs(data); return; }
-    } catch {}
-    try {
-      const local = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]').filter((r: any) => r.matric_no === matricNo && r.session === session);
-      setMyRegs(local);
-    } catch {}
+      const allLocal = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]');
+      const mineLocal = allLocal.filter(isMine);
+      if (mineLocal.length > 0) {
+        const rows = normalizeLocal(mineLocal).filter((r: any) => r.session === session);
+        if (rows.length > 0) {
+          setMyRegs(rows);
+          // AUTO-MIGRATE: backend empty but phone has it -> push it once
+          try {
+            const { error } = await supabase.from('course_registrations').insert(rows);
+            if (!error) { setSyncMsg(`Auto-synced ${rows.length} old course(s) to backend - Exams Officer can now see you.`); const { data: fresh } = await supabase.from('course_registrations').select('*').eq('matric_no', matricNo).eq('session', session).order('created_at'); if (fresh && fresh.length > 0) setMyRegs(fresh); }
+          } catch {}
+          return;
+        }
+      }
+      setMyRegs([]);
+    } catch {
+      try { const allLocal = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]'); setMyRegs(normalizeLocal(allLocal.filter(isMine)).filter((r: any) => r.session === session)); } catch {}
+    }
   };
   useEffect(() => { loadMine(); const h = () => loadMine(); window.addEventListener('lcns_storage_update', h); const iv = setInterval(loadMine, 5000); return () => { window.removeEventListener('lcns_storage_update', h); clearInterval(iv); }; }, [matricNo, session, semester]);
   const toggle = (code: string) => setSelected(s => s.includes(code) ? s.filter(c => c !== code) : [...s, code]);
   const submitReg = async () => {
     if (selected.length === 0) return alert('Select at least 1 course');
+    const alreadyCodes = myRegs.map((r: any) => r.course_code);
+    const toRegister = selected.filter(code => !alreadyCodes.includes(code));
+    if (toRegister.length === 0) return alert('You already registered all selected courses. No need to register again. Click SYNC button below to push old one to Exams Officer.');
+    if (toRegister.length !== selected.length) alert(`Note: ${selected.length - toRegister.length} already registered - skipped, will not duplicate.`);
     setLoading(true);
     try {
-      const rows = selected.map(code => {
+      const rows = toRegister.map(code => {
         const c: any = availableCourses.find((x: any) => (x.course_code || x.code) === code) || (carryovers || []).find((x: any) => x.course_code === code) || {};
         return { id: `REG-${Date.now()}-${code}-${Math.floor(Math.random() * 1000)}`, matric_no: matricNo, student_name: studentName, student_email: (studentEmail || '').toLowerCase(), level, session, semester, course_code: code, course_title: c.course_title || c.title || code, credit_unit: c.credit_unit || c.unit || 3, status: 'PENDING', created_at: new Date().toISOString() };
       });
-      try { const { error } = await supabase.from('course_registrations').insert(rows); if (error) throw error; } catch (e) { console.log('supabase insert fallback to local', e); }
+      try { const { error } = await supabase.from('course_registrations').insert(rows); if (error) { if (error.code === '23505' || String(error.message).includes('duplicate')) { alert('Already registered before - duplicate blocked. Click SYNC to push to Exams Officer.'); setLoading(false); return; } throw error; } } catch (e: any) { if (e.code === '23505' || String(e.message).includes('duplicate')) { alert('Already registered - duplicate blocked.'); setLoading(false); return; } console.log('supabase insert fallback', e); }
       const all = JSON.parse(localStorage.getItem('lcns_course_registrations') || '[]');
-      localStorage.setItem('lcns_course_registrations', JSON.stringify([...rows, ...all]));
+      const filteredAll = all.filter((r: any) => !(isMine(r) && rows.some((n: any) => n.course_code === (r.course_code || r.courses?.[0]?.code) && (r.session || session) === session)));
+      localStorage.setItem('lcns_course_registrations', JSON.stringify([...rows, ...filteredAll]));
       alert('Registration submitted! Waiting for approval.');
       setSelected([]); loadMine(); window.dispatchEvent(new Event('lcns_storage_update'));
     } catch (e: any) { alert('Submit failed: ' + e.message); }
@@ -273,6 +323,8 @@ const StudentCourseRegistration = ({ matricNo, studentName, studentEmail, level,
     <div className="bg-white rounded-3xl border-2 p-5 space-y-4">
       <h3 className="font-black">Course Registration - {session} - {semester} Semester</h3>
       <div className="bg-yellow-50 border-2 border-yellow-400 p-3 rounded-xl text-xs font-bold">Select your courses → Submit → Wait for Exam Officer / HOD to APPROVE → Then PRINT Approved Form and submit hard copy.</div>
+      {syncMsg && <div className="bg-emerald-50 border-2 border-emerald-400 p-3 rounded-xl text-xs font-bold text-emerald-800">{syncMsg}</div>}
+      {myRegs.length > 0 && <button onClick={syncOldToBackend} className="w-full bg-blue-900 text-white py-2.5 rounded-xl font-black text-xs">🔄 SYNC MY OLD REGISTRATION TO EXAMS OFFICER (If he cannot see you, click this)</button>}
       <div className="grid md:grid-cols-2 gap-2">
         {allToShow.map((c: any) => {
           const code = c.course_code || c.code; const already = myRegs.find((r: any) => r.course_code === code);
