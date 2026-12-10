@@ -27,7 +27,6 @@ export const LecturerDashboard: React.FC = () => {
     questions: [{ id: Date.now().toString(), question_text: '', option_a: '', option_b: '', option_c: '', option_d: '', correct_option: 'A', marks: 10 }]
   });
 
-  // MATERIALS
   const [materials, setMaterials] = useState<any[]>(() => { try { return JSON.parse(localStorage.getItem('lcns_course_materials') || '[]'); } catch { return []; } });
   const [matTitle, setMatTitle] = useState('');
   const [matCourse, setMatCourse] = useState('');
@@ -36,11 +35,9 @@ export const LecturerDashboard: React.FC = () => {
   const [cbtResults, setCbtResults] = useState<any[]>([]);
   const [selectedCbtExam, setSelectedCbtExam] = useState('');
 
-  // APPROVALS
   const [allRegs, setAllRegs] = useState<any[]>([]);
   const [regFilter, setRegFilter] = useState('PENDING');
 
-  // ===== ASSIGNMENTS =====
   const [assignments, setAssignments] = useState<any[]>([]);
   const [asTitle, setAsTitle] = useState('');
   const [asCourse, setAsCourse] = useState('');
@@ -51,7 +48,6 @@ export const LecturerDashboard: React.FC = () => {
   const [asUploading, setAsUploading] = useState(false);
   const [asSubmissions, setAsSubmissions] = useState<any[]>([]);
 
-  // ===== UNIVERSAL PROFILE PICTURE =====
   const [profilePic, setProfilePic] = useState<string>(() => localStorage.getItem('lcns_lecturer_pic') || '');
   const [uploadingPic, setUploadingPic] = useState(false);
   const picInputRef = useRef<HTMLInputElement>(null);
@@ -265,9 +261,7 @@ export const LecturerDashboard: React.FC = () => {
     const sb = getSupabase();
     if (sb && cleanEmail) { const { error } = await sb.from('users').update({ profile_pic: null, photo: null }).eq('email', cleanEmail); if (error) alert('Remove failed in backend: ' + error.message); }
     setStatus('Profile picture removed');
-  };
-
-  // ===== FIXED MATERIALS =====
+  };  // ===== FIXED MATERIALS =====
   const loadMaterialsForUser = async (userOverride?: any) => {
     const user = userOverride || currentUser; const myEmail = (user?.email || '').toLowerCase(); const sb = getSupabase();
     if (sb) {
@@ -281,7 +275,6 @@ export const LecturerDashboard: React.FC = () => {
   };
   const loadMaterials = () => loadMaterialsForUser();
 
-  // ===== FIXED: uploadMaterial - NEVER fake success =====
   const uploadMaterial = async () => {
     if (!matTitle || !matCourse || !matFile) { setStatus('Fill Title, Course and choose PDF file'); return; }
     if (!matFile.name.toLowerCase().endsWith('.pdf')) { setStatus('Only PDF files allowed'); return; }
@@ -290,15 +283,11 @@ export const LecturerDashboard: React.FC = () => {
     try {
       const sb = getSupabase();
       if (!sb) { setStatus('❌ Supabase not connected - check lib/supabase.ts'); setUploading(false); return; }
-
-      // 1. Upload file to Storage
       const storageName = `${matCourse.toUpperCase()}_${Date.now()}_${matFile.name.replace(/\s/g, '_')}`;
       const { error: upErr } = await sb.storage.from('course_materials').upload(storageName, matFile);
       if (upErr) { setStatus('❌ Material storage failed: ' + upErr.message + ' - Create bucket course_materials (Public)'); setUploading(false); return; }
       const { data: pub } = sb.storage.from('course_materials').getPublicUrl(storageName);
       const fileUrl = pub.publicUrl;
-
-      // 2. Use the COURSE's real level/session/semester, not the dropdown
       const courseInfo = myCourses.find((c: any) => getCode(c) === matCourse.toUpperCase());
       const newMat = {
         id: `MAT-${Date.now()}`,
@@ -315,17 +304,13 @@ export const LecturerDashboard: React.FC = () => {
         semester: courseInfo ? getSemester(courseInfo) : selectedSemester,
         created_at: new Date().toISOString()
       };
-
-      // 3. Insert into DB - IF THIS FAILS, STOP. Do NOT save to localStorage.
       const { error } = await sb.from('course_materials').insert(newMat);
       if (error) {
-        await sb.storage.from('course_materials').remove([storageName]); // clean orphan file
+        await sb.storage.from('course_materials').remove([storageName]);
         setStatus('❌ Material DB failed: ' + error.message + ' - Check RLS policy on course_materials table in Supabase');
         setUploading(false);
         return;
       }
-
-      // 4. ONLY after backend confirms, save locally + show success
       const allLocal = JSON.parse(localStorage.getItem('lcns_course_materials') || '[]');
       allLocal.unshift(newMat);
       localStorage.setItem('lcns_course_materials', JSON.stringify(allLocal));
@@ -444,7 +429,7 @@ export const LecturerDashboard: React.FC = () => {
   };
   const addQuestion = () => { setNewCbt({ ...newCbt, questions: [...newCbt.questions, { id: Date.now().toString(), question_text: '', option_a: '', option_b: '', option_c: '', option_d: '', correct_option: 'A', marks: 10 }] }); };
   const updateQuestion = (idx: number, field: string, val: string) => { const qs = [...newCbt.questions]; (qs[idx] as any)[field] = val; setNewCbt({ ...newCbt, questions: qs }); };
-  const removeQuestion = (idx: number) => { if (newCbt.questions.length === 1) return; setNewCbt({ ...newCbt, questions: newCbt.questions.filter((_: any, i: number) => i !== idx)); };
+  const removeQuestion = (idx: number) => { if (newCbt.questions.length === 1) return; setNewCbt({ ...newCbt, questions: newCbt.questions.filter((_: any, i: number) => i !== idx) }); };
   const saveCbtExam = () => {
     if (!newCbt.title || !newCbt.course_code || newCbt.questions.some((q: any) => !q.question_text || !q.option_a || !q.option_b)) { setStatus('Fill title, course and all questions with options A & B'); return; }
     const exam = { id: `CBT-${Date.now()}`, ...newCbt, lecturer_email: currentUser?.email, lecturer_name: currentUser?.fullName || currentUser?.email, created_at: new Date().toISOString(), attempts: 0, }; const all = [...cbtExams, exam]; localStorage.setItem('lcns_cbt_exams', JSON.stringify(all)); const compatQs = exam.questions.map((q: any) => ({ id: q.id, question_text: q.question_text, option_a: q.option_a, option_b: q.option_b, option_c: q.option_c, option_d: q.option_d, correct_option: q.correct_option, marks: q.marks, exam_id: exam.id })); const oldQs = JSON.parse(localStorage.getItem('lcns_cbt_questions') || '[]'); localStorage.setItem('lcns_cbt_questions', JSON.stringify([...oldQs, ...compatQs])); setCbtExams(all); setStatus(`✅ CBT Exam "${exam.title}" created!`); setNewCbt({ title: '', course_code: '', level: 'ND1', session: '2026/2027', semester: 'First Semester', duration_minutes: 40, total_marks: 100, pass_mark: 40, is_published: false, anti_cheat_enabled: true, max_warnings: 5, questions: [{ id: Date.now().toString(), question_text: '', option_a: '', option_b: '', option_c: '', option_d: '', correct_option: 'A', marks: 10 }] }); window.dispatchEvent(new Event('lcns_storage_update')); setTimeout(() => setStatus(null), 5000);
