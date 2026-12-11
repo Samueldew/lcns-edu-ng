@@ -1,13 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
 
-const SCHOOL_LOGO = 'https://liqwfikatnkndbdbdarx.supabase.co/storage/v1/object/public/uploads/school_logo_NEW_2024.jpg.jpg';
+const SCHOOL_LOGO = 'https://liqwfikatnkndbdbdarx.supabase.co/storage/v1/object/public/school-assets/logo-main-1792311488006.jpg';
 
 export const CourseRegistrationApproval = ({ currentUser }: any) => {
   const [allRegs, setAllRegs] = useState<any[]>([]);
   const [filter, setFilter] = useState('APPROVED');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
   const loadRegs = async () => {
     setLoading(true);
     try {
@@ -30,7 +31,11 @@ export const CourseRegistrationApproval = ({ currentUser }: any) => {
   return (
     <div className="bg-white rounded-3xl border-2 border-blue-400 p-6 space-y-4">
       <div className="flex items-center gap-3 bg-blue-50 border-2 border-blue-300 p-4 rounded-xl">
-        <img src={SCHOOL_LOGO} alt="LCNS" style={{ width: 56, height: 56, objectFit: 'contain', display: 'block', background: '#fff', borderRadius: 9999 }} />
+        {!logoFailed ? (
+          <img src={SCHOOL_LOGO} alt="LCNS" crossOrigin="anonymous" referrerPolicy="no-referrer" onError={() => setLogoFailed(true)} style={{ width: 56, height: 56, minWidth: 56, minHeight: 56, objectFit: 'contain', display: 'block', background: '#fff', borderRadius: 9999, border: '2px solid #1e40af' }} />
+        ) : (
+          <div style={{ width: 56, height: 56, minWidth: 56, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#065f46', color: '#fff', fontWeight: 900, fontSize: 12, borderRadius: 9999 }}>LCNS</div>
+        )}
         <div>
           <h2 className="text-lg font-black text-blue-900">📚 Course Registration — HOD View Only</h2>
           <p className="text-xs font-bold mt-1">HOD does NOT approve. ONLY Exam Officer approves.</p>
