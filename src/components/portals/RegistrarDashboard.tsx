@@ -59,7 +59,6 @@ const RegistrarApprovedCoursePrint = () => {
           <button onClick={() => window.print()} className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-black">🖨️ Print / Save as PDF</button>
         </div>
         <div id="registrar-approved-print" className="bg-white border-2 p-6 max-w-[800px] mx-auto text-slate-900">
-          {/* ===== LOGO ADDED HERE ONLY — LEFT + RIGHT ===== */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16, borderBottom: '4px solid #065f46', paddingBottom: 12 }}>
             <img src={SCHOOL_LOGO} alt="LCNS Logo" style={{ width: 80, height: 80, minWidth: 80, minHeight: 80, objectFit: 'contain', display: 'block', background: '#fff' }} />
             <div style={{ textAlign: 'center' }}>
@@ -329,7 +328,11 @@ const RegistrarDashboard = () => {
   const filteredHodInbox = hodInbox.filter((r: any) => !searchResult || r.matric_no?.toLowerCase().includes(searchResult.toLowerCase()) || r.fullName?.toLowerCase().includes(searchResult.toLowerCase()));
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-black p-4 bg-white rounded-xl border border-green-700">REGISTRAR - LCNS - All Courses + Assign</h1>
+      {/* ===== DASHBOARD HEADER WITH LOGO — ONLY CHANGE HERE ===== */}
+      <div className="flex items-center gap-3 p-4 bg-white rounded-xl border border-green-700">
+        <img src={SCHOOL_LOGO} alt="LCNS Logo" style={{ width: 48, height: 48, minWidth: 48, minHeight: 48, objectFit: 'contain', display: 'block', background: '#fff' }} />
+        <h1 className="text-xl font-black">REGISTRAR - LCNS - All Courses + Assign</h1>
+      </div>
       <div className="flex flex-wrap gap-2 bg-white p-2 rounded-xl border">
         <button onClick={() => setTab('assign')} className={`px-3 py-2 rounded text-xs font-black ${tab === 'assign' ? 'bg-purple-700 text-white shadow ring-2 ring-purple-300' : 'bg-purple-100 text-purple-800 border-2 border-purple-400'}`}>👨‍🏫 All Courses & Assign - {courses.length}</button>
         <button onClick={() => setTab('hod_results')} className={`px-3 py-2 rounded text-xs font-black ${tab === 'hod_results' ? 'bg-blue-700 text-white shadow ring-2 ring-blue-300' : 'bg-blue-100 text-blue-800 border-2 border-blue-400'}`}>📥 HOD Results - {hodInbox.length}</button>
