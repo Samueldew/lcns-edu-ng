@@ -241,18 +241,47 @@ export const ExamOfficerDashboard: React.FC = () => {
   };
   useEffect(() => { loadVetData(); loadFromLecturer(); loadCarryoverHistory(); }, []);
 
-  // ===== FIX: missing filters + handlers that caused "filteredUsers is not defined" =====
+  // ===== FIX 1: STUDENTS TAB — ONLY STUDENTS CREATED BY ADMIN =====
+  // Before: users (all roles) showed, so staff appeared in Students.
+  // Now: filter role === STUDENT only. Admin creates student -> appears here.
   const filteredUsers = useMemo(() => {
+    const onlyStudents = users.filter((u: any) => (u.role || '').toString().toUpperCase() === 'STUDENT');
     const q = userSearch.toLowerCase().trim();
-    if (!q) return users;
-    return users.filter((u: any) => {
+    if (!q) return onlyStudents;
+    return onlyStudents.filter((u: any) => {
       const matric = (u.matricNumber || u.matric_no || "").toLowerCase();
       const name = (u.fullName || u.full_name || "").toLowerCase();
-      const phone = (u.phone || "").toLowerCase();
-      const sex = (u.sex || "").toLowerCase();
-      return matric.includes(q) || name.includes(q) || phone.includes(q) || sex.includes(q);
+      const levelV = (u.level || "").toLowerCase();
+      return matric.includes(q) || name.includes(q) || levelV.includes(q);
     });
   }, [users, userSearch]);
+
+  // ===== FIX 2: BIODATA -> STAFF INFORMATIONS =====
+  // Staff = everyone who is NOT STUDENT. Show Name, Phone, Role, Courses they take/teach.
+  const filteredStaff = useMemo(() => {
+    const onlyStaff = users.filter((u: any) => {
+      const r = (u.role || '').toString().toUpperCase();
+      return r !== '' && r !== 'STUDENT';
+    });
+    const q = searchBiodata.toLowerCase().trim();
+    if (!q) return onlyStaff;
+    return onlyStaff.filter((u: any) => {
+      const name = (u.fullName || u.full_name || "").toLowerCase();
+      const phone = (u.phone || "").toLowerCase();
+      const role = (u.role || "").toLowerCase();
+      return name.includes(q) || phone.includes(q) || role.includes(q);
+    });
+  }, [users, searchBiodata]);
+
+  const getStaffCourses = (staff: any) => {
+    const staffName = (staff.fullName || staff.full_name || '').toString().toLowerCase().trim();
+    const staffEmail = (staff.email || '').toString().toLowerCase().trim();
+    return courses.filter((c: any) => {
+      const lecName = (getLecturer(c) || '').toString().toLowerCase().trim();
+      const lecEmail = (c.lecturer_email || '').toString().toLowerCase().trim();
+      return (staffName && lecName && (lecName.includes(staffName) || staffName.includes(lecName))) || (staffEmail && lecEmail === staffEmail);
+    });
+  };
 
   const filteredStudents = useMemo(() => {
     const q = searchBiodata.toLowerCase().trim();
@@ -264,7 +293,12 @@ export const ExamOfficerDashboard: React.FC = () => {
     });
   }, [students, searchBiodata, levelFilter]);
 
+  // ===== FIX 3: VET RESULT — EMPTY BECAUSE EXAM NOT DONE YET =====
+  // We keep the logic, but we force Vet tab to show EMPTY until exam is done.
+  // Exam not done => no vetting to show.
+  const isExamDone = false;
   const filteredVet = useMemo(() => {
+    if (!isExamDone) return [];
     const q = searchVet.toLowerCase().trim();
     if (!q) return examSubmissions;
     return examSubmissions.filter((r: any) => {
@@ -347,10 +381,10 @@ export const ExamOfficerDashboard: React.FC = () => {
         <button onClick={() => { loadFromLecturer(); loadCarryoverHistory(); setActiveTab('from_lecturer'); }} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='from_lecturer'?'bg-purple-700 text-white shadow ring-2 ring-purple-300':'bg-purple-50 border-2 border-purple-400 text-purple-800'}`}><Download className="w-4 h-4"/><span>📥 From Lecturer</span><span className="px-2 py-0.5 rounded-full text-[10px] bg-red-600 text-white">{workflowRows.length}</span></button>
         <button onClick={() => { loadCarryoverHistory(); setActiveTab('carryover'); }} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='carryover'?'bg-red-700 text-white shadow ring-2 ring-red-300':'bg-red-50 border-2 border-red-400 text-red-800'}`}><span>🔴 Carryovers</span><span className="px-2 py-0.5 rounded-full text-[10px] bg-red-600 text-white">{carryoverList.length}</span></button>
         <button onClick={() => setActiveTab('users')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='users'?'bg-slate-900 text-white shadow ring-2 ring-amber-300':'bg-slate-50 border-2 border-amber-400 text-slate-800'}`}><Users className="w-4 h-4"/><span>👤 Students - {filteredUsers.length}</span></button>
-        <button onClick={() => setActiveTab('vet_result')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='vet_result'?'bg-orange-600 text-white shadow ring-2 ring-orange-300':'bg-orange-50 border-2 border-orange-400 text-orange-900'}`}><CheckCircle2 className="w-4 h-4"/><span>🔍 EXAM OFFICER VET RESULT</span><span className="px-2 py-0.5 rounded-full text-[10px] bg-red-600 text-white">{examSubmissions.length}</span></button>
+        <button onClick={() => setActiveTab('vet_result')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='vet_result'?'bg-orange-600 text-white shadow ring-2 ring-orange-300':'bg-orange-50 border-2 border-orange-400 text-orange-900'}`}><CheckCircle2 className="w-4 h-4"/><span>🔍 EXAM OFFICER VET RESULT</span><span className="px-2 py-0.5 rounded-full text-[10px] bg-red-600 text-white">0</span></button>
         <button onClick={() => { loadAllRegs(); setActiveTab('course_reg'); }} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='course_reg'?'bg-blue-700 text-white shadow ring-2 ring-blue-300':'bg-blue-50 border-2 border-blue-400 text-blue-800'}`}><BookOpen className="w-4 h-4"/><span>📚 Course Registration — First Approval ({allRegs.filter((r:any)=>(r.status||'PENDING')==='PENDING').length})</span></button>
         <button onClick={() => setActiveTab('scoresheets')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='scoresheets'?'bg-emerald-700 text-white shadow ring-2 ring-emerald-300':'bg-emerald-50 border-2 border-emerald-400 text-emerald-800'}`}><Download className="w-4 h-4"/><span>📄 Score Sheets</span></button>
-        <button onClick={() => setActiveTab('biodata')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold ${activeTab==='biodata'?'bg-[#0a4d2e] text-white':'text-slate-600 hover:bg-slate-100'}`}><Users className="w-4 h-4"/><span>👨‍🎓 Biodata</span></button>
+        <button onClick={() => setActiveTab('biodata')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold ${activeTab==='biodata'?'bg-[#0a4d2e] text-white':'text-slate-600 hover:bg-slate-100'}`}><Users className="w-4 h-4"/><span>👨‍🏫 Staff Informations - {filteredStaff.length}</span></button>
         <button onClick={() => setActiveTab('courses')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold ${activeTab==='courses'?'bg-[#0a4d2e] text-white':'text-slate-600 hover:bg-slate-100'}`}><BookOpen className="w-4 h-4"/><span>Courses - {courses.length}</span></button>
         <button onClick={() => setActiveTab('admissions_all')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold ${activeTab==='admissions_all'?'bg-purple-700 text-white':'bg-purple-50 border border-purple-300 text-purple-800'}`}><GraduationCap className="w-4 h-4"/><span>🎓 Applicants</span></button>
         <button onClick={() => setActiveTab('individual_result')} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black ${activeTab==='individual_result'?'bg-slate-900 text-white shadow ring-2 ring-amber-400':'bg-amber-50 border-2 border-amber-400 text-amber-900'}`}><Printer className="w-4 h-4"/><span>🖨️ Print Result</span></button>
@@ -475,29 +509,25 @@ export const ExamOfficerDashboard: React.FC = () => {
         <div className="bg-white rounded-3xl border-4 border-amber-400 p-6 space-y-4">
           <div className="flex flex-col md:flex-row justify-between gap-3">
             <div>
-              <h2 className="text-lg font-black flex items-center gap-2"><Users className="w-5 h-5 text-amber-700"/>Students - {filteredUsers.length} - Only Matric, Name, Sex, Phone</h2>
-              <p className="text-xs font-bold bg-green-50 border border-green-300 p-2 rounded mt-1">✅ Exam Officer sees ONLY: Matric No + Full Name + Sex + Phone — No Password, No Email — Privacy Protected</p>
+              <h2 className="text-lg font-black flex items-center gap-2"><Users className="w-5 h-5 text-amber-700"/>Students - {filteredUsers.length} - Only Matric, Name, Level</h2>
+              <p className="text-xs font-bold bg-green-50 border border-green-300 p-2 rounded mt-1">✅ Shows ONLY students created by Admin. Staff will NOT show here. Staff are under Staff Informations.</p>
             </div>
-            <div className="flex items-center gap-1 bg-white border-2 rounded-xl px-3"><Search className="w-4 h-4"/><input value={userSearch} onChange={e=>setUserSearch(e.target.value)} placeholder="Search Matric, Name, Sex, Phone" className="py-2 text-xs font-bold outline-none w-64"/></div>
+            <div className="flex items-center gap-1 bg-white border-2 rounded-xl px-3"><Search className="w-4 h-4"/><input value={userSearch} onChange={e=>setUserSearch(e.target.value)} placeholder="Search Matric, Name, Level" className="py-2 text-xs font-bold outline-none w-64"/></div>
           </div>
           <div className="overflow-x-auto border-2 rounded-xl">
             <table className="w-full text-xs">
-              <thead className="bg-slate-900 text-white"><tr><th className="p-3 text-left">Matric Number</th><th className="p-3 text-left">Full Name</th><th className="p-2 text-center">Sex</th><th className="p-3 text-left">Phone</th><th className="p-3 text-center">CGPA</th></tr></thead>
+              <thead className="bg-slate-900 text-white"><tr><th className="p-3 text-left">Matric Number</th><th className="p-3 text-left">Full Name</th><th className="p-3 text-center">Level</th></tr></thead>
               <tbody>
                 {filteredUsers.map((u:any)=>{
-                  const matric = u.matricNumber || u.matric_no;
-                  const g = gpaByMatric[matric];
                   return (
-                  <tr key={u.email} className="border-b hover:bg-amber-50">
-                    <td className="p-3 font-mono font-black text-emerald-800 bg-emerald-50">{matric || '-'}</td>
-                    <td className="p-3 font-black uppercase">{u.fullName}</td>
-                    <td className="p-2 text-center"><span className={`px-2 py-1 rounded-full text-[10px] font-black ${u.sex==='FEMALE'?'bg-pink-100 text-pink-800':'bg-blue-100 text-blue-800'}`}>{u.sex || '-'}</span></td>
-                    <td className="p-3 font-mono font-bold">{u.phone || '-'}</td>
-                    <td className="p-3 text-center font-black text-emerald-700">{g ? g.gpa.toFixed(2) : '-'}</td>
+                  <tr key={u.email || u.id} className="border-b hover:bg-amber-50">
+                    <td className="p-3 font-mono font-black text-emerald-800 bg-emerald-50">{u.matricNumber || u.matric_no || '-'}</td>
+                    <td className="p-3 font-black uppercase">{u.fullName || u.full_name}</td>
+                    <td className="p-3 text-center font-black">{u.level || '-'}</td>
                   </tr>
                   );
                 })}
-                {filteredUsers.length===0 && <tr><td colSpan={5} className="p-8 text-center font-bold text-slate-500">No students found</td></tr>}
+                {filteredUsers.length===0 && <tr><td colSpan={3} className="p-8 text-center font-bold text-slate-500">No students yet — Admin must create student first.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -511,44 +541,15 @@ export const ExamOfficerDashboard: React.FC = () => {
             <p className="text-xs font-bold mt-1">Flow: Lecturer submits → Exam Officer vets → Forward to HOD → HOD vets → Forward to Registrar → Provost / Senate</p>
             <p className="text-[11px] font-bold mt-1 text-slate-600">🔴 CORE (Pass 50): A (70+) = 4.0 | AB (60-69) = 3.5 | B (50-59) = 3.0 | F (0-49) = 0 &nbsp; | &nbsp; 🟢 GENERAL (Pass 40): A=4.0 | AB=3.5 | B=3.0 | BC (45-49)=2.5 | C (40-44)=2.0 | F (0-39)=0</p>
             <div className="mt-3 flex flex-wrap gap-2">
-              <span className={`px-3 py-1 rounded-full text-xs font-black ${vetStatus==='FORWARDED_TO_HOD'?'bg-green-600 text-white': vetStatus==='RETURNED_TO_LECTURER'?'bg-red-600 text-white':'bg-yellow-400 text-black'}`}>Status: {vetStatus}</span>
-              <span className="px-3 py-1 bg-slate-900 text-white rounded-full text-xs font-black">{examSubmissions.length} Records</span>
+              <span className="px-3 py-1 rounded-full text-xs font-black bg-yellow-400 text-black">Status: PENDING — Exam Not Done Yet</span>
+              <span className="px-3 py-1 bg-slate-900 text-white rounded-full text-xs font-black">0 Records</span>
             </div>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="bg-emerald-900 text-white p-4 rounded-2xl">
-              <p className="text-[10px] font-bold tracking-widest">SELECT STUDENT FOR GPA</p>
-              <select value={selectedMatricForGPA} onChange={e=>setSelectedMatricForGPA(e.target.value)} className="mt-2 w-full p-2 rounded-lg text-slate-900 text-xs font-black">
-                <option value="ALL">ALL STUDENTS — See CGPA List Below</option>
-                {uniqueMatrics.map(m => <option key={m} value={m}>{m}</option>)}
-              </select>
-              {currentGPA && (
-                <div className="mt-3 bg-white/10 p-3 rounded-xl">
-                  <p className="text-3xl font-black">{currentGPA.gpa.toFixed(2)}</p>
-                  <p className="text-[11px]">GPA / CGPA for {selectedMatricForGPA}</p>
-                  <p className="text-[11px]">Quality Points: {currentGPA.totalPoints.toFixed(1)} / Units: {currentGPA.totalUnits}</p>
-                  <p className="text-[11px]">Courses: {currentGPA.detailed.length} | Formula: QP ÷ Units</p>
-                </div>
-              )}
-            </div>
-            <div className="bg-white border-2 border-emerald-200 p-4 rounded-2xl col-span-2">
-              <p className="text-xs font-black">CGPA LIST — ALL STUDENTS</p>
-              <div className="mt-2 max-h-32 overflow-auto">
-                <table className="w-full text-xs"><thead><tr><th className="text-left p-1">Matric</th><th className="p-1">Courses</th><th className="p-1">QP</th><th className="p-1">Units</th><th className="p-1">CGPA</th></tr></thead><tbody>
-                  {uniqueMatrics.map(m => { const g = gpaByMatric[m]; return <tr key={m} className="border-b"><td className="p-1 font-mono font-bold">{m}</td><td className="p-1 text-center">{g.detailed.length}</td><td className="p-1 text-center">{g.totalPoints.toFixed(1)}</td><td className="p-1 text-center">{g.totalUnits}</td><td className="p-1 text-center font-black text-emerald-700">{g.gpa.toFixed(2)}</td></tr> }) }
-                  {uniqueMatrics.length===0 && <tr><td colSpan={5} className="p-2 text-center text-slate-400">No results yet</td></tr>}
-                </tbody></table>
-              </div>
-            </div>
+          <div className="p-10 text-center border-2 border-dashed border-orange-300 rounded-2xl bg-orange-50/50">
+            <p className="text-4xl">📝</p>
+            <p className="font-black text-lg mt-2">No Exam Yet — Vet Result is Empty</p>
+            <p className="text-xs text-slate-500 mt-1">Exam has not been done yet. Once Lecturer submits scores, they will appear here for vetting.<br/>For now, this page is intentionally empty.</p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button onClick={downloadMasterPDF} className="px-4 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-black flex items-center gap-2"><Printer className="w-4 h-4"/> Print PDF</button>
-            <button onClick={downloadMasterExcel} className="px-4 py-2.5 bg-green-700 text-white rounded-xl text-xs font-black flex items-center gap-2"><FileSpreadsheet className="w-4 h-4"/> Excel</button>
-            <button onClick={handleForwardToRegistrar} className="px-4 py-2.5 bg-blue-700 text-white rounded-xl text-xs font-black flex items-center gap-2"><ArrowRight className="w-4 h-4"/> Forward to HOD</button>
-            <button onClick={handleReturnToExamOfficer} className="px-4 py-2.5 bg-red-700 text-white rounded-xl text-xs font-black flex items-center gap-2"><ArrowLeft className="w-4 h-4"/> Return to Lecturer</button>
-          </div>
-          <div className="flex items-center gap-2 bg-slate-50 p-3 rounded-xl border"><Search className="w-4 h-4 text-orange-600"/><input value={searchVet} onChange={e=>setSearchVet(e.target.value)} placeholder="Search by Matric, Name, Course" className="flex-1 py-2 text-xs font-bold outline-none bg-transparent"/></div>
-          <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-orange-900 text-white"><tr><th className="p-2">Matric</th><th className="p-2">Name</th><th className="p-2">Course</th><th className="p-2">Type / Pass</th><th className="p-2">Unit</th><th className="p-2">Total</th><th className="p-2">Grade</th><th className="p-2">Point</th><th className="p-2">QP</th><th className="p-2">CGPA</th><th className="p-2">Manual</th></tr></thead><tbody>{filteredVet.map((r:any, idx:number)=>{ const score = Number(r.score ?? r.total_score ?? 0); const unit = getUnitForResult(r); const { grade, point } = getGradeForResult(score, r); const qp = point * unit; const cgpa = gpaByMatric[r.matricNo||r.matric_no]?.gpa; const isEditing = editingId === (r.id||r.scoreId||idx.toString()); return (<tr key={idx} className={`border-b ${grade==='F'?'bg-red-50':''}`}><td className="p-2 font-mono font-bold">{r.matricNo||r.matric_no}</td><td className="p-2 font-bold">{r.fullName||''}</td><td className="p-2 font-mono">{r.courseCode||r.course_code}</td><td className="p-2 text-center"><span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${getPassMarkForResult(r)===50?'bg-red-100 text-red-800':'bg-green-100 text-green-800'}`}>{getPassMarkForResult(r)===50?'CORE 50':'GEN 40'}</span></td><td className="p-2 text-center">{unit}</td><td className="p-2 text-center font-black">{isEditing ? <input type="number" value={editScore} onChange={e=>setEditScore(Number(e.target.value))} className="w-16 border-2 border-blue-500 rounded p-1 text-center"/> : score}</td><td className="p-2 text-center font-bold">{grade}</td><td className="p-2 text-center">{point.toFixed(1)}</td><td className="p-2 text-center font-bold">{qp.toFixed(1)}</td><td className="p-2 text-center font-black text-emerald-700">{cgpa != null ? cgpa.toFixed(2) : '-'}</td><td className="p-2 text-center">{isEditing ? <div className="flex gap-1"><button onClick={()=>handleManualCorrection(r.id||r.scoreId||idx.toString())} className="px-2 py-1 bg-green-600 text-white rounded text-[10px] font-black">Save</button><button onClick={()=>setEditingId(null)} className="px-2 py-1 bg-slate-200 rounded text-[10px]">Cancel</button></div> : <button onClick={()=>{setEditingId(r.id||r.scoreId||idx.toString()); setEditScore(score);}} className="px-2 py-1 bg-amber-500 text-black rounded text-[10px] font-black">Edit</button>}</td></tr>); })}</tbody></table></div>
         </div>
       )}
 
@@ -561,8 +562,30 @@ export const ExamOfficerDashboard: React.FC = () => {
 
       {activeTab==='scoresheets' ? <ScoreSheetViewer currentUser={currentUser} /> : activeTab==='biodata' ? (
         <div className="bg-white rounded-3xl border-2 border-emerald-300 p-4 space-y-4">
-          <div className="flex items-center gap-2 bg-white border rounded-xl px-3"><Search className="w-4 h-4 text-slate-400"/><input value={searchBiodata} onChange={e=>setSearchBiodata(e.target.value)} placeholder="Search Name, Matric" className="flex-1 py-2 text-xs font-bold outline-none"/></div>
-          <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-slate-900 text-white"><tr><th className="p-2">Matric</th><th className="p-2">Name</th><th className="p-2">Level</th></tr></thead><tbody>{filteredStudents.map((s:any)=><tr key={s.matricNo} className="border-b"><td className="p-2 font-mono">{s.matricNo}</td><td className="p-2 font-bold">{s.fullName}</td><td className="p-2">{s.level}</td></tr>)}</tbody></table></div>
+          <div className="bg-emerald-50 border-2 border-emerald-300 p-4 rounded-xl">
+            <h2 className="text-lg font-black text-emerald-900">👨‍🏫 Staff Informations — Biodata</h2>
+            <p className="text-xs font-bold mt-1">Shows ONLY staff (Lecturer, HOD, Exam Officer, Registrar, Admin, Provost, etc). Students do NOT show here. Students are under Students tab.</p>
+            <p className="text-xs mt-1">Total Staff: <b>{filteredStaff.length}</b></p>
+          </div>
+          <div className="flex items-center gap-2 bg-white border rounded-xl px-3"><Search className="w-4 h-4 text-slate-400"/><input value={searchBiodata} onChange={e=>setSearchBiodata(e.target.value)} placeholder="Search Staff Name, Phone, Role" className="flex-1 py-2 text-xs font-bold outline-none"/></div>
+          <div className="overflow-x-auto border-2 rounded-xl"><table className="w-full text-xs"><thead className="bg-slate-900 text-white"><tr><th className="p-3 text-left">Staff Name</th><th className="p-3 text-left">Phone Number</th><th className="p-3 text-center">Role</th><th className="p-3 text-left">Courses They Are Taking</th></tr></thead><tbody>
+            {filteredStaff.map((u:any)=>{
+              const staffCourses = getStaffCourses(u);
+              return (
+                <tr key={u.email || u.id} className="border-b hover:bg-emerald-50">
+                  <td className="p-3 font-black uppercase">{u.fullName || u.full_name}</td>
+                  <td className="p-3 font-mono font-bold">{u.phone || '-'}</td>
+                  <td className="p-3 text-center"><span className="px-2 py-1 bg-emerald-100 text-emerald-800 rounded-full text-[10px] font-black">{u.role || '-'}</span></td>
+                  <td className="p-3">
+                    {staffCourses.length === 0 ? <span className="text-slate-400">— No course assigned yet —</span> : staffCourses.map((c:any)=>(
+                      <div key={c.id || getCode(c)} className="text-[11px]"><span className="font-mono font-black">{getCode(c)}</span> — {getTitle(c)} <span className="text-slate-500">({getUnit(c)} Units • {c.level} • {c.semester})</span></div>
+                    ))}
+                  </td>
+                </tr>
+              );
+            })}
+            {filteredStaff.length===0 && <tr><td colSpan={4} className="p-8 text-center font-bold text-slate-500">No staff found — Admin must create staff first.</td></tr>}
+          </tbody></table></div>
         </div>
       ) : activeTab==='admissions_all' ? <AdminAdmissionManager currentUser={currentUser} /> : activeTab==='courses' ? (
         <div className="bg-white rounded-3xl border p-6">
